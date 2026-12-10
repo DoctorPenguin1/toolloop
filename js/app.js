@@ -1,0 +1,840 @@
+// Toolloop Prototyp: Screens und Routing (Hash-Anker, kein Build-Schritt).
+// Bedienmuster eines Kleinanzeigen-Marktplatzes: Foto-Raster, Merken, Nachrichten, Inserat-Detail.
+(function () {
+  'use strict';
+  const S = window.Store;
+  const { CATEGORIES, CONDITIONS, iso } = window.ToolloopSeed;
+  const $app = document.getElementById('view');
+  const $nav = document.getElementById('nav');
+
+  // ---------- Helfer ----------
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const euro = (n) => n.toLocaleString('de-DE') + ' €';
+  const fmtDate = (s, opts) => new Date(s + 'T00:00').toLocaleDateString('de-DE', opts || { day: 'numeric', month: 'short' });
+  const initials = (name) => name.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase();
+  const dec = (n) => n.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const firstName = (name) => name.split(' ')[0];
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+  // Entfernung nie exakt: auf halbe Kilometer gerundet
+  function approxKm(d) {
+    if (d < 1) return 'unter 1 km';
+    return 'ca. ' + dec(Math.round(d * 2) / 2).replace(',0', '') + ' km';
+  }
+
+  function fmtTime(ts) {
+    const d = new Date(ts), now = new Date();
+    const y = new Date(now); y.setDate(y.getDate() - 1);
+    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    if (d.toDateString() === y.toDateString()) return 'Gestern';
+    return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' });
+  }
+
+  const ICON = {
+    search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/>',
+    cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>',
+    chat: '<path d="M4 5h16v11H9l-5 4z"/>',
+    pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0114 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
+    back: '<path d="M15 5l-7 7 7 7"/>',
+    next: '<path d="M9 5l7 7-7 7"/>',
+    down: '<path d="M6 9l6 6 6-6"/>',
+    camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+    heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0112 7.4 4.3 4.3 0 0119.5 10c0 5.4-7.5 10-7.5 10z"/>',
+    send: '<path d="M4 12l16-8-6 16-2.5-6.5z"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+    map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+  };
+  const icon = (name, size) => `<svg viewBox="0 0 24 24" width="${size || 22}" height="${size || 22}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
+  const STAR_PATH = 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z';
+  const star = (size) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="currentColor"><path d="${STAR_PATH}"/></svg>`;
+
+  function ratingHTML(r) {
+    if (!r.count) return '<span class="stars">Noch nicht bewertet</span>';
+    return `<span class="stars">${star(14)}<b>${dec(r.avg)}</b> (${r.count})</span>`;
+  }
+
+  // ---------- Fotos ----------
+  // Hochgeladene Fotos liegen im Datensatz. Für die Testdaten sucht die App Dateien
+  // nach der Regel img/werkzeuge/<id>.jpg und <id>-2.jpg ... -4.jpg (siehe LIESMICH.md dort).
+  function photoSrcs(t) {
+    if (t.photos && t.photos.length) return t.photos;
+    if (/^t\d+$/.test(t.id)) return [`img/werkzeuge/${t.id}.jpg`, ...[2, 3, 4].map((n) => `img/werkzeuge/${t.id}-${n}.jpg`)];
+    return [];
+  }
+  function photoHTML(t, cls) {
+    const src = photoSrcs(t)[0];
+    return `<div class="ph ${cls || ''}">
+      <span class="ph-empty">${icon('camera', 20)}<span>Foto folgt</span></span>
+      ${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-ph>` : ''}</div>`;
+  }
+  // fehlende Bilddateien still entfernen, dann bleibt der Platzhalter sichtbar
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img.tagName !== 'IMG') return;
+    if (img.hasAttribute('data-ph')) img.remove();
+    if (img.hasAttribute('data-slide')) { img.closest('.slide').remove(); updateGallery(); }
+  }, true);
+
+  function heartBtn(t, extra) {
+    if (t.ownerId === S.me().id) return '';
+    const on = S.isFav(t.id);
+    return `<button class="heart ${extra || ''}" data-fav="${t.id}" aria-pressed="${on}" aria-label="${esc(t.title)} merken">${icon('heart', 20)}</button>`;
+  }
+
+  function itemCard(t, dist) {
+    const o = S.user(t.ownerId);
+    const own = t.ownerId === S.me().id;
+    return `<article class="item">
+      <a href="#tool-${t.id}" class="item-link">
+        ${photoHTML(t)}
+        <div class="item-price">${euro(t.pricePerDay)}<span> / Tag</span></div>
+        <div class="item-title">${esc(t.title)}</div>
+        <div class="item-meta">${own ? '' : approxKm(dist == null ? S.toolDistance(t) : dist) + ' · '}${esc(t.condition)}</div>
+      </a>
+      ${heartBtn(t)}
+    </article>`;
+  }
+
+  const LOGO = `<svg viewBox="0 44 200 112" width="40" height="23" role="img" aria-label="Toolloop Logo"><defs><mask id="ham" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="200"><rect width="200" height="200" fill="#fff"/><g transform="rotate(35 100 100)" stroke="#000" stroke-width="14" stroke-linejoin="round"><rect x="72" y="52" width="56" height="26" rx="5"/><rect x="93" y="72" width="14" height="78" rx="6"/></g></mask></defs><path d="M100 100 C130 50 190 50 190 100 C190 150 130 150 100 100 C70 50 10 50 10 100 C10 150 70 150 100 100 Z" fill="none" stroke="#1F2326" stroke-width="14" stroke-linejoin="round" mask="url(#ham)"/><g transform="rotate(35 100 100)" fill="#1F2326"><rect x="72" y="52" width="56" height="26" rx="5"/><rect x="93" y="72" width="14" height="78" rx="6"/></g></svg>`;
+
+  let toastTimer;
+  function toast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3000);
+  }
+
+  function go(hash) { location.hash = hash; }
+  const back = (fallback) => () => (history.length > 1 ? history.back() : go(fallback));
+
+  // Merken per Klick auf ein Herz, überall
+  $app.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-fav]');
+    if (!btn) return;
+    e.preventDefault();
+    const on = S.toggleFav(btn.dataset.fav);
+    document.querySelectorAll(`[data-fav="${btn.dataset.fav}"]`).forEach((b) => b.setAttribute('aria-pressed', on));
+    toast(on ? 'Gemerkt' : 'Nicht mehr gemerkt');
+    if (!on && currentRoute === 'gemerkt') render();
+  });
+
+  // ---------- Suche (Feed) ----------
+  const searchState = { query: '', category: '', radius: 5, view: 'raster' };
+
+  function screenSearch() {
+    const me = S.me();
+    $app.innerHTML = `
+      <div class="feed-head">
+        <div class="topbar">
+          <a class="brand" href="#suche">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>
+          <a class="pill-loc" href="#profil">${icon('pin', 18)}${esc(me.district)}</a>
+        </div>
+        <h1 class="sr-only">Werkzeug in der Nähe mieten</h1>
+        <form class="searchfield" role="search" id="sf">
+          ${icon('search')}
+          <input type="search" id="q" placeholder="Wonach suchst du?" aria-label="Suche nach Werkzeug oder Kategorie" value="${esc(searchState.query)}" autocomplete="off">
+        </form>
+      </div>
+      <div class="screen">
+        <div class="chips" role="group" aria-label="Kategorie">
+          <button class="chip" data-cat="" aria-pressed="${!searchState.category}">Alle</button>
+          ${CATEGORIES.map((c) => `<button class="chip" data-cat="${esc(c)}" aria-pressed="${searchState.category === c}">${esc(c)}</button>`).join('')}
+        </div>
+        <div class="toolbar">
+          <button class="filter-btn" id="radbtn" aria-haspopup="dialog">Umkreis <b id="radv">${searchState.radius} km</b>${icon('down', 16)}</button>
+          <span class="count" id="count"></span>
+          <div class="viewtoggle" role="group" aria-label="Ansicht">
+            <button data-view="raster" aria-pressed="${searchState.view === 'raster'}" aria-label="Raster">${icon('grid', 18)}</button>
+            <button data-view="karte" aria-pressed="${searchState.view === 'karte'}" aria-label="Karte">${icon('map', 18)}</button>
+          </div>
+        </div>
+        <div id="map"></div>
+        <div id="results" aria-live="polite"></div>
+      </div>`;
+
+    const $q = document.getElementById('q');
+    let logTimer;
+
+    function update(logIt) {
+      const res = S.search(searchState);
+      document.getElementById('radv').textContent = searchState.radius + ' km';
+      document.getElementById('count').textContent = plural(res.length, 'Treffer', 'Treffer');
+      document.getElementById('map').innerHTML = searchState.view === 'karte' ? `<div class="map">${mapSVG(res, searchState.radius)}</div>` : '';
+      const $r = document.getElementById('results');
+      if (!res.length) {
+        const canWiden = searchState.radius < 15;
+        $r.innerHTML = `<div class="empty"><h2>Nichts gefunden</h2><p>${searchState.query ? `Für „${esc(searchState.query)}“ gibt es` : 'Es gibt'} im Umkreis von ${searchState.radius} km gerade kein passendes Werkzeug.</p>
+          ${canWiden ? `<button class="btn btn-dark btn-sm" id="widen">Umkreis auf ${Math.min(15, searchState.radius + 5)} km erweitern</button>` : ''}</div>`;
+        const w = document.getElementById('widen');
+        if (w) w.onclick = () => { searchState.radius = Math.min(15, searchState.radius + 5); update(true); };
+      } else {
+        $r.innerHTML = `<div class="grid">${res.map(({ tool: t, dist }) => itemCard(t, dist)).join('')}</div>`;
+      }
+      if (logIt) {
+        clearTimeout(logTimer);
+        logTimer = setTimeout(() => S.log('search', { query: searchState.query, category: searchState.category, radiusKm: searchState.radius, results: res.length }), 600);
+      }
+    }
+
+    document.getElementById('sf').onsubmit = (e) => { e.preventDefault(); $q.blur(); };
+    $q.oninput = () => { searchState.query = $q.value; update(true); };
+    document.querySelectorAll('.chip').forEach((b) => {
+      b.onclick = () => {
+        searchState.category = b.dataset.cat;
+        document.querySelectorAll('.chip').forEach((x) => x.setAttribute('aria-pressed', x === b));
+        update(true);
+      };
+    });
+    document.querySelectorAll('[data-view]').forEach((b) => {
+      b.onclick = () => {
+        searchState.view = b.dataset.view;
+        document.querySelectorAll('[data-view]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+        update(false);
+      };
+    });
+    document.getElementById('radbtn').onclick = () => {
+      const dlg = document.getElementById('dlg');
+      dlg.innerHTML = `<form method="dialog">
+        <div class="sheet-head"><h2>Umkreis</h2><button class="icon-btn" value="close" aria-label="Schließen">${icon('x', 20)}</button></div>
+        <p class="hint">Gezählt ab ${esc(S.me().district)}. Angezeigt wird nur die ungefähre Entfernung.</p>
+        <div class="radius"><input type="range" id="rad" min="1" max="15" step="1" value="${searchState.radius}" aria-label="Umkreis in Kilometern"><output for="rad" id="rado">${searchState.radius} km</output></div>
+        <button class="btn btn-primary btn-block" value="ok" id="radok">${plural(S.search(searchState).length, 'Treffer', 'Treffer')} anzeigen</button>
+      </form>`;
+      const $rad = document.getElementById('rad');
+      $rad.oninput = () => {
+        searchState.radius = +$rad.value;
+        document.getElementById('rado').textContent = searchState.radius + ' km';
+        document.getElementById('radok').textContent = plural(S.search(searchState).length, 'Treffer', 'Treffer') + ' anzeigen';
+        update(true);
+      };
+      dlg.showModal();
+    };
+    update(false);
+  }
+
+  // Schematische Karte: eigener Standort in der Mitte, Umkreis als Kreis, ein Pin pro Anbieter*in
+  // an verschobener, ungefährer Lage (keine Adresse ablesbar).
+  function mapSVG(res, radius) {
+    const W = 360, H = 220, cx = W / 2, cy = H / 2;
+    const scale = (H / 2 - 14) / Math.max(radius, 1);
+    const me = S.me();
+    const byOwner = new Map();
+    res.forEach(({ tool: t }) => {
+      if (!byOwner.has(t.ownerId)) byOwner.set(t.ownerId, []);
+      byOwner.get(t.ownerId).push(t);
+    });
+    const placed = [];
+    const pins = [...byOwner.entries()].map(([ownerId, ts]) => {
+      const o = S.user(ownerId);
+      const h = [...ownerId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 997, 7);
+      const jx = ((h % 13) / 13 - 0.5) * 0.8, jy = ((h % 7) / 7 - 0.5) * 0.8;
+      const min = Math.min(...ts.map((t) => t.pricePerDay));
+      const label = ts.length > 1 ? `ab ${euro(min)}` : euro(min);
+      const w = 14 + label.length * 7;
+      const x = Math.max(w / 2 + 2, Math.min(W - w / 2 - 2, cx + (o.x - me.x + jx) * scale));
+      let y = Math.max(14, Math.min(H - 14, cy - (o.y - me.y + jy) * scale));
+      for (let tries = 0; tries < 8 && placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 + 2 && Math.abs(p.y - y) < 24); tries++) {
+        y += (tries % 2 ? -1 : 1) * 24 * (tries + 1);
+        y = Math.max(14, Math.min(H - 14, y));
+      }
+      placed.push({ x, y, w });
+      return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
+        <rect x="${-w / 2}" y="-11" width="${w}" height="22" rx="11" fill="#FFC21A" stroke="#1F2326" stroke-width="2"/>
+        <text text-anchor="middle" y="4.5" font-family="Space Grotesk, sans-serif" font-size="12" font-weight="700" fill="#1F2326">${label}</text></g>`;
+    }).join('');
+    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Karte mit ${res.length} Werkzeugen im Umkreis von ${radius} km">
+      <rect width="${W}" height="${H}" fill="#E4DED0"/>
+      <path d="M-10 160 L120 122 L230 132 L370 66" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/>
+      <path d="M95 -10 L112 120 L102 230" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+      <path d="M262 -10 L245 130 L280 230" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
+      <path d="M-10 70 C60 48 140 80 210 48 S320 38 370 26" fill="none" stroke="#C9D4D6" stroke-width="10" stroke-linecap="round"/>
+      <circle cx="${cx}" cy="${cy}" r="${(radius * scale).toFixed(1)}" fill="rgba(255,194,26,.12)" stroke="#1F2326" stroke-width="1.5" stroke-dasharray="5 5"/>
+      ${pins}
+      <circle cx="${cx}" cy="${cy}" r="7" fill="#1F2326" stroke="#fff" stroke-width="3"/>
+    </svg><span class="map-note">Ungefähre Lage, keine Adressen</span>`;
+  }
+
+  // ---------- Inserat (Detail) ----------
+  function updateGallery() {
+    const gal = document.getElementById('gal');
+    if (!gal) return;
+    const slides = gal.querySelectorAll('.slide.ok');
+    gal.closest('.gallery-wrap').classList.toggle('is-empty', slides.length === 0);
+    const i = Math.round(gal.scrollLeft / Math.max(gal.clientWidth, 1));
+    const c = document.getElementById('galcount');
+    if (c) c.textContent = slides.length > 1 ? `${Math.min(i + 1, slides.length)} / ${slides.length}` : '';
+  }
+
+  function screenTool(id) {
+    const t = S.tool(id);
+    if (!t) return notFound();
+    const o = S.user(t.ownerId);
+    const own = t.ownerId === S.me().id;
+    const rTool = S.ratingForTool(t.id);
+    const rOwner = S.ratingFor(o.id);
+    const more = S.db.tools.filter((x) => x.ownerId === o.id && x.id !== t.id);
+    const favs = S.favCount(t.id);
+    S.log('tool_viewed', { toolId: t.id });
+
+    $app.innerHTML = `
+      <div class="gallery-wrap is-empty">
+        <div class="gallery" id="gal" tabindex="0" aria-label="Fotos von ${esc(t.title)}, mit Pfeiltasten wechseln">
+          ${photoSrcs(t).map((src, i) => `<div class="slide"><img src="${esc(src)}" alt="${esc(t.title)}, Foto ${i + 1}" data-slide></div>`).join('')}
+        </div>
+        <div class="gallery-empty">${icon('camera', 22)}<span>${own ? 'Füge ein Foto hinzu, damit Mieter den Zustand sehen.' : 'Noch kein Foto hochgeladen'}</span></div>
+        <button class="icon-btn over over-left" id="back" aria-label="Zurück">${icon('back')}</button>
+        ${heartBtn(t, 'over over-right')}
+        <span class="galcount" id="galcount" aria-live="polite"></span>
+      </div>
+      <div class="screen has-actionbar">
+        <div class="ad-head">
+          <div class="price-lg">${euro(t.pricePerDay)}<span> / Tag</span></div>
+          <h1>${esc(t.title)}</h1>
+          <p class="meta">${own ? 'Dein Inserat' : approxKm(S.toolDistance(t)) + ' · ' + esc(o.district)} · eingestellt am ${fmtDate(t.createdAt, { day: 'numeric', month: 'long' })}${favs ? ` · ${favs}× gemerkt` : ''}</p>
+        </div>
+        <dl class="specs">
+          <div><dt>Zustand</dt><dd>${esc(t.condition)}</dd></div>
+          <div><dt>Kategorie</dt><dd>${esc(t.category)}</dd></div>
+          <div><dt>Bewertung</dt><dd>${ratingHTML(rTool)}</dd></div>
+        </dl>
+        ${t.description ? `<section class="ad-section"><h2>Beschreibung</h2><p>${esc(t.description)}</p></section>` : ''}
+        <a class="seller" href="#profil-${o.id}">
+          <div class="avatar">${initials(o.name)}</div>
+          <div class="seller-body"><b>${esc(o.name)}</b>
+            <span class="meta">${rOwner.count ? `${star(13)} ${dec(rOwner.avg)} (${rOwner.count}) · ` : ''}dabei seit ${fmtDate(o.memberSince, { month: 'short', year: 'numeric' })}</span></div>
+          ${icon('next', 20)}
+        </a>
+        ${more.length ? `<section class="ad-section"><h2>Mehr von ${esc(firstName(o.name))}</h2>
+          <div class="hscroll">${more.map((x) => itemCard(x)).join('')}</div></section>` : ''}
+        <section class="ad-section"><h2>Bewertungen zu diesem Werkzeug</h2>
+          ${rTool.count ? rTool.list.slice().reverse().map(reviewHTML).join('') : '<p class="hint">Noch niemand hat dieses Werkzeug bewertet.</p>'}</section>
+      </div>
+      <div class="actionbar">
+        ${own ? '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>'
+          : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a><a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}
+      </div>`;
+
+    document.getElementById('back').onclick = back('#suche');
+    const gal = document.getElementById('gal');
+    gal.querySelectorAll('img').forEach((img) => {
+      const ok = () => { img.closest('.slide').classList.add('ok'); updateGallery(); };
+      if (img.complete && img.naturalWidth) ok(); else img.addEventListener('load', ok);
+    });
+    gal.addEventListener('scroll', () => requestAnimationFrame(updateGallery), { passive: true });
+    gal.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      gal.scrollBy({ left: (e.key === 'ArrowRight' ? 1 : -1) * gal.clientWidth, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    });
+  }
+
+  function reviewHTML(r) {
+    const from = S.user(r.fromId);
+    return `<div class="review">
+      <div class="review-head"><span><b>${esc(from.name)}</b> · ${r.role === 'mieter' ? 'als Mieter*in' : 'als Vermieter*in'}</span><span>${fmtDate(r.createdAt)}</span></div>
+      <div role="img" aria-label="${r.stars} von 5 Sternen" class="review-stars">${Array.from({ length: 5 }, (_, i) => `<span class="${i < r.stars ? 'on' : ''}">${star(14)}</span>`).join('')}</div>
+      ${r.text ? `<p>${esc(r.text)}</p>` : ''}
+    </div>`;
+  }
+
+  function miniTool(t, extra) {
+    return `<div class="mini-tool">${photoHTML(t, 'ph-sm')}<div class="mini-body"><b>${esc(t.title)}</b><span class="meta">${extra}</span></div></div>`;
+  }
+
+  // ---------- Buchungsanfrage mit Kalender ----------
+  function screenBook(id) {
+    const t = S.tool(id);
+    if (!t) return notFound();
+    if (t.ownerId === S.me().id) return go('#tool-' + id);
+    const o = S.user(t.ownerId);
+    const blocked = S.blockedDays(t.id);
+    const todayISO = iso(new Date());
+    const now = new Date();
+    let month = new Date(now.getFullYear(), now.getMonth(), 1);
+    let start = null, end = null;
+
+    $app.innerHTML = `
+      <div class="screen has-actionbar">
+        <div class="backbar"><a class="icon-btn" href="#tool-${t.id}" aria-label="Zurück">${icon('back')}</a><h1>Mieten anfragen</h1></div>
+        ${miniTool(t, `${esc(o.name)} · ${euro(t.pricePerDay)} / Tag`)}
+        <div class="cal" id="cal"></div>
+        <div class="legend"><span><s>12</s> belegt</span><span>Erst Start-, dann Endtag antippen</span></div>
+        <div class="summary" id="sum"></div>
+        <div class="field"><label for="msg">Nachricht an ${esc(o.name)} <span class="hint">(optional)</span></label>
+          <textarea id="msg" maxlength="300" placeholder="Wofür brauchst du es? Wann passt dir die Abholung?"></textarea></div>
+      </div>
+      <div class="actionbar">
+        <div class="sum" id="barsum"><b>–</b><small>Zeitraum wählen</small></div>
+        <button class="btn btn-primary" id="send" disabled>Anfrage senden</button>
+      </div>`;
+
+    const rangeFree = (a, b) => {
+      const d = new Date(a + 'T00:00'), e = new Date(b + 'T00:00');
+      while (d <= e) { if (blocked.has(iso(d))) return false; d.setDate(d.getDate() + 1); }
+      return true;
+    };
+
+    function renderCal() {
+      const y = month.getFullYear(), m = month.getMonth();
+      const first = (new Date(y, m, 1).getDay() + 6) % 7; // Montag = 0
+      const daysIn = new Date(y, m + 1, 0).getDate();
+      const isCurrent = y === now.getFullYear() && m === now.getMonth();
+      let cells = '';
+      for (let i = 0; i < first; i++) cells += '<span></span>';
+      for (let d = 1; d <= daysIn; d++) {
+        const key = iso(new Date(y, m, d));
+        const past = key < todayISO, isBlocked = blocked.has(key);
+        const inRange = start && end && key >= start && key <= end;
+        const isEdge = key === start || key === end;
+        const cls = ['day', isBlocked && 'booked', inRange && 'in-range', isEdge && 'edge'].filter(Boolean).join(' ');
+        const label = new Date(y, m, d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }) + (isBlocked ? ', belegt' : '');
+        cells += `<button class="${cls}" data-d="${key}" ${past || isBlocked ? 'disabled' : ''} aria-label="${label}" aria-pressed="${!!inRange || isEdge}">${d}</button>`;
+      }
+      document.getElementById('cal').innerHTML = `
+        <div class="cal-head">
+          <button class="icon-btn" id="prev" aria-label="Vorheriger Monat" ${isCurrent ? 'disabled' : ''}>${icon('back', 20)}</button>
+          <h2>${month.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })}</h2>
+          <button class="icon-btn" id="nxt" aria-label="Nächster Monat">${icon('next', 20)}</button>
+        </div>
+        <div class="cal-grid">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<span class="cal-dow">${d}</span>`).join('')}${cells}</div>`;
+      document.getElementById('prev').onclick = () => { if (!isCurrent) { month = new Date(y, m - 1, 1); renderCal(); } };
+      document.getElementById('nxt').onclick = () => { month = new Date(y, m + 1, 1); renderCal(); };
+      document.querySelectorAll('.day:not([disabled])').forEach((b) => { b.onclick = () => pick(b.dataset.d); });
+    }
+
+    function pick(d) {
+      if (!start || (start && end)) { start = d; end = null; }
+      else if (d < start) { start = d; }
+      else if (!rangeFree(start, d)) { toast('Dazwischen ist das Werkzeug schon vergeben.'); start = d; end = null; }
+      else { end = d; }
+      renderCal();
+      renderSum();
+    }
+
+    function renderSum() {
+      const $s = document.getElementById('sum');
+      const $b = document.getElementById('barsum');
+      const $send = document.getElementById('send');
+      if (!start) {
+        $s.innerHTML = '<p class="hint">Wähle den ersten Miettag im Kalender.</p>';
+        $b.innerHTML = '<b>–</b><small>Zeitraum wählen</small>';
+        $send.disabled = true; return;
+      }
+      const last = end || start;
+      const days = Math.round((new Date(last + 'T00:00') - new Date(start + 'T00:00')) / 864e5) + 1;
+      const total = days * t.pricePerDay;
+      $s.innerHTML = `
+        <div class="summary-line"><span>${fmtDate(start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmtDate(last, { weekday: 'short', day: 'numeric', month: 'short' })}</span><span>${plural(days, 'Tag', 'Tage')}</span></div>
+        <div class="summary-line"><span>${days} × ${euro(t.pricePerDay)}</span><span>${euro(total)}</span></div>
+        <div class="summary-line summary-total"><span>Mietpreis</span><span>${euro(total)}</span></div>
+        <p class="hint">Du zahlst erst, wenn ${esc(o.name)} zusagt. Bezahlung, Kaution und Versicherung sind im Prototyp noch nicht eingebaut.</p>`;
+      $b.innerHTML = `<b>${euro(total)}</b><small>${plural(days, 'Tag', 'Tage')}</small>`;
+      $send.disabled = false;
+    }
+
+    document.getElementById('send').onclick = () => {
+      if (!start) return;
+      S.requestBooking(t.id, start, end || start, document.getElementById('msg').value.trim());
+      toast('Anfrage an ' + o.name + ' gesendet');
+      go('#buchungen-mieten');
+    };
+    renderCal();
+    renderSum();
+  }
+
+  // ---------- Werkzeug einstellen ----------
+  function screenCreate() {
+    const photos = [];
+    $app.innerHTML = `
+      <div class="screen">
+        <div class="backbar"><h1>Werkzeug einstellen</h1></div>
+        <form id="f" novalidate class="form">
+          <fieldset class="field"><legend>Fotos <span class="hint">(bis zu 4, das erste ist das Titelbild)</span></legend>
+            <div class="photo-grid" id="pg"></div></fieldset>
+          <div class="field"><label for="title">Was verleihst du?</label>
+            <input type="text" id="title" maxlength="60" placeholder="z. B. Akku-Bohrschrauber 18 V" aria-describedby="title-err"><span class="err" id="title-err"></span></div>
+          <div class="field"><label for="cat">Kategorie</label>
+            <select id="cat" aria-describedby="cat-err"><option value="">Bitte wählen</option>${CATEGORIES.map((c) => `<option>${esc(c)}</option>`).join('')}</select><span class="err" id="cat-err"></span></div>
+          <fieldset class="field"><legend>Zustand</legend>
+            <div class="seg">${CONDITIONS.map((c, i) => `<input type="radio" name="cond" id="c${i}" value="${esc(c)}" ${i === 1 ? 'checked' : ''}><label for="c${i}">${esc(c)}</label>`).join('')}</div></fieldset>
+          <div class="field"><label for="price">Preis pro Tag</label>
+            <div class="price-input"><input type="number" id="price" min="1" max="500" step="1" inputmode="numeric" placeholder="8" aria-describedby="price-err"><span>€ / Tag</span></div><span class="err" id="price-err"></span></div>
+          <div class="field"><label for="desc">Beschreibung <span class="hint">(optional)</span></label>
+            <textarea id="desc" maxlength="400" placeholder="Was ist dabei? Worauf sollte man achten?"></textarea></div>
+          <p class="hint">Mieter sehen nur deinen Stadtteil (${esc(S.me().district)}) und eine ungefähre Entfernung, nie deine Adresse.</p>
+          <button class="btn btn-primary btn-block" type="submit">Inserat veröffentlichen</button>
+        </form>
+      </div>`;
+
+    function renderPhotos() {
+      document.getElementById('pg').innerHTML =
+        photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="Foto ${i + 1}"><button type="button" class="pg-del" data-del="${i}" aria-label="Foto ${i + 1} entfernen">${icon('x', 16)}</button>${i === 0 ? '<span class="pg-badge">Titelbild</span>' : ''}</div>`).join('') +
+        (photos.length < 4 ? `<label class="pg-add">${icon('camera', 24)}<span>${photos.length ? 'Weiteres Foto' : 'Foto hinzufügen'}</span><input type="file" id="photo" accept="image/*" multiple class="sr-only"></label>` : '');
+      document.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => { photos.splice(+b.dataset.del, 1); renderPhotos(); }; });
+      const input = document.getElementById('photo');
+      if (input) input.onchange = (e) => [...e.target.files].slice(0, 4 - photos.length).forEach(addFile);
+    }
+
+    function addFile(file) {
+      const img = new Image();
+      img.onload = () => {
+        // verkleinern, damit es in den lokalen Speicher passt
+        const max = 900, s = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(img.src);
+        if (photos.length < 4) photos.push(c.toDataURL('image/jpeg', 0.72));
+        renderPhotos();
+      };
+      img.src = URL.createObjectURL(file);
+    }
+    renderPhotos();
+
+    document.getElementById('f').onsubmit = (e) => {
+      e.preventDefault();
+      const title = document.getElementById('title').value.trim();
+      const category = document.getElementById('cat').value;
+      const price = Math.round(+document.getElementById('price').value);
+      const errs = {
+        title: title.length < 3 ? 'Gib einen Namen mit mindestens 3 Zeichen ein.' : '',
+        cat: !category ? 'Wähle eine Kategorie.' : '',
+        price: !(price >= 1 && price <= 500) ? 'Gib einen Preis zwischen 1 und 500 € ein.' : '',
+      };
+      let firstBad = null;
+      Object.entries(errs).forEach(([k, msg]) => {
+        const input = document.getElementById(k);
+        document.getElementById(k + '-err').textContent = msg;
+        input.setAttribute('aria-invalid', msg ? 'true' : 'false');
+        if (msg && !firstBad) firstBad = input;
+      });
+      if (firstBad) { firstBad.focus(); return; }
+      const t = S.addTool({
+        title, category, pricePerDay: price, photos: photos.slice(),
+        condition: document.querySelector('input[name=cond]:checked').value,
+        description: document.getElementById('desc').value.trim(),
+      });
+      toast(S.save() ? 'Inserat ist online' : 'Speicher voll: Fotos fehlen nach dem Neuladen.');
+      go('#tool-' + t.id);
+    };
+  }
+
+  // ---------- Nachrichten ----------
+  function screenMessages() {
+    const convs = S.conversations();
+    $app.innerHTML = `
+      <div class="screen">
+        <div class="backbar"><h1>Nachrichten</h1></div>
+        ${!convs.length ? `<div class="empty"><h2>Noch keine Nachrichten</h2><p>Frag bei einem Inserat nach, ob das Werkzeug frei ist oder was dabei ist.</p><a class="btn btn-dark btn-sm" href="#suche">Werkzeuge ansehen</a></div>`
+          : `<ul class="convs">${convs.map((c) => {
+            const t = S.tool(c.toolId), o = S.user(c.otherId);
+            const mine = c.last.fromId === S.me().id;
+            return `<li><a class="conv ${c.unread ? 'unread' : ''}" href="#chat-${t.id}-${o.id}">
+              ${photoHTML(t, 'ph-sm')}
+              <div class="conv-body">
+                <div class="conv-top"><b>${esc(o.name)}</b><time>${fmtTime(c.last.ts)}</time></div>
+                <div class="conv-tool">${esc(t.title)}</div>
+                <div class="conv-last">${c.unread ? '<span class="dot" aria-label="ungelesen"></span>' : ''}${mine && c.last.kind !== 'system' ? 'Du: ' : ''}${esc(c.last.text)}</div>
+              </div></a></li>`;
+          }).join('')}</ul>`}
+      </div>`;
+  }
+
+  function screenChat(toolId, otherId) {
+    const t = S.tool(toolId), o = S.user(otherId);
+    if (!t || !o || otherId === S.me().id) return notFound();
+    const meId = S.me().id;
+    const iAmOwner = t.ownerId === meId;
+
+    function paint() {
+      const msgs = S.thread(toolId, otherId);
+      let lastDay = '';
+      document.getElementById('msgs').innerHTML = !msgs.length
+        ? `<p class="hint chat-empty">Schreib ${esc(firstName(o.name))} eine Frage, zum Beispiel was dabei ist oder wann die Abholung passt.</p>`
+        : msgs.map((m) => {
+          const day = new Date(m.ts).toDateString();
+          const sep = day !== lastDay ? `<div class="chat-day">${fmtTime(m.ts).includes(':') ? 'Heute' : fmtTime(m.ts)}</div>` : '';
+          lastDay = day;
+          if (m.kind === 'system') return `${sep}<div class="chat-sys">${esc(m.text)}</div>`;
+          const mine = m.fromId === meId;
+          return `${sep}<div class="bubble ${mine ? 'mine' : 'theirs'}"><p>${esc(m.text)}</p><time>${new Date(m.ts).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}</time></div>`;
+        }).join('');
+      S.markRead(toolId, otherId);
+      renderNav('nachrichten');
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+
+    $app.innerHTML = `
+      <div class="chat-head">
+        <a class="icon-btn" href="#nachrichten" aria-label="Zurück zu Nachrichten">${icon('back')}</a>
+        <a class="chat-who" href="#profil-${o.id}"><div class="avatar sm">${initials(o.name)}</div><b>${esc(o.name)}</b></a>
+      </div>
+      <div class="chat-tool">
+        <a href="#tool-${t.id}">${miniTool(t, `${euro(t.pricePerDay)} / Tag`)}</a>
+        ${iAmOwner ? '' : `<a class="btn btn-primary btn-sm" href="#buchen-${t.id}">Anfragen</a>`}
+      </div>
+      <div class="screen chat" id="msgs" aria-live="polite"></div>
+      <form class="composer" id="cf">
+        <label for="ci" class="sr-only">Nachricht an ${esc(o.name)}</label>
+        <input id="ci" type="text" maxlength="500" placeholder="Nachricht schreiben" autocomplete="off">
+        <button class="send" aria-label="Senden">${icon('send', 20)}</button>
+      </form>`;
+
+    document.getElementById('cf').onsubmit = (e) => {
+      e.preventDefault();
+      const $i = document.getElementById('ci');
+      const text = $i.value.trim();
+      if (!text) return;
+      S.sendMessage(toolId, otherId, text);
+      $i.value = '';
+      paint();
+      $i.focus();
+    };
+    paint();
+  }
+
+  // ---------- Gemerkt ----------
+  function screenFavorites() {
+    const list = S.favorites();
+    $app.innerHTML = `
+      <div class="screen">
+        <div class="backbar"><a class="icon-btn" href="#profil" aria-label="Zurück zum Profil">${icon('back')}</a><h1>Gemerkt</h1></div>
+        ${list.length ? `<div class="grid">${list.map((t) => itemCard(t)).join('')}</div>`
+          : `<div class="empty"><h2>Noch nichts gemerkt</h2><p>Tipp auf das Herz bei einem Inserat, dann findest du es hier wieder.</p><a class="btn btn-dark btn-sm" href="#suche">Werkzeuge ansehen</a></div>`}
+      </div>`;
+  }
+
+  // ---------- Buchungen ----------
+  function screenBookings(tab) {
+    tab = tab === 'vermieten' ? 'vermieten' : 'mieten';
+    const meId = S.me().id;
+    const list = S.db.bookings
+      .filter((b) => (tab === 'mieten' ? b.renterId : b.ownerId) === meId)
+      .sort((a, b) => b.start.localeCompare(a.start));
+    const isOpen = (b) => b.status === 'angefragt' || b.status === 'angenommen';
+    const open = list.filter(isOpen), done = list.filter((b) => !isOpen(b));
+    const pending = openRequests();
+
+    $app.innerHTML = `
+      <div class="screen">
+        <div class="backbar"><h1>Buchungen</h1></div>
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" aria-selected="${tab === 'mieten'}" data-t="mieten">Ich miete</button>
+          <button class="tab" role="tab" aria-selected="${tab === 'vermieten'}" data-t="vermieten">Ich vermiete${pending ? ` (${pending})` : ''}</button>
+        </div>
+        ${!list.length ? `<div class="empty"><h2>${tab === 'mieten' ? 'Du hast noch nichts gemietet' : 'Noch keine Anfragen'}</h2>
+          <p>${tab === 'mieten' ? 'Such dir ein Werkzeug in deiner Nähe.' : 'Stell ein Werkzeug ein, dann landen Anfragen hier.'}</p>
+          <a class="btn btn-dark btn-sm" href="${tab === 'mieten' ? '#suche' : '#einstellen'}">${tab === 'mieten' ? 'Werkzeug suchen' : 'Werkzeug einstellen'}</a></div>` : ''}
+        ${open.length ? `<h2 class="section-label">Aktuell</h2>${open.map((b) => bookingHTML(b, tab)).join('')}` : ''}
+        ${done.length ? `<h2 class="section-label">Vergangen</h2>${done.map((b) => bookingHTML(b, tab)).join('')}` : ''}
+      </div>`;
+
+    document.querySelectorAll('.tab').forEach((b) => { b.onclick = () => go('#buchungen-' + b.dataset.t); });
+    $app.querySelectorAll('[data-act]').forEach((btn) => {
+      btn.onclick = () => {
+        const { act, id } = btn.dataset;
+        if (act === 'review') return openReview(id);
+        const msgs = { angenommen: 'Anfrage angenommen', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', abgeschlossen: 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.' };
+        S.setBookingStatus(id, act);
+        toast(msgs[act]);
+        render();
+      };
+    });
+  }
+
+  function openRequests() {
+    const meId = S.me().id;
+    return S.db.bookings.filter((b) => b.ownerId === meId && b.status === 'angefragt').length;
+  }
+
+  function bookingHTML(b, tab) {
+    const t = S.tool(b.toolId);
+    const other = S.user(tab === 'mieten' ? b.ownerId : b.renterId);
+    const labels = { angefragt: 'Angefragt', angenommen: 'Zugesagt', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
+    const chat = `<a class="btn btn-ghost btn-sm" href="#chat-${t.id}-${other.id}">${icon('chat', 18)}Nachricht</a>`;
+    let actions = '';
+    if (tab === 'vermieten' && b.status === 'angefragt') {
+      actions = `<button class="btn btn-primary btn-sm" data-act="angenommen" data-id="${b.id}">Annehmen</button><button class="btn btn-ghost btn-sm" data-act="abgelehnt" data-id="${b.id}">Ablehnen</button>`;
+    } else if (tab === 'mieten' && b.status === 'angefragt') {
+      actions = `<button class="btn btn-ghost btn-sm" data-act="storniert" data-id="${b.id}">Zurückziehen</button>${chat}`;
+    } else if (tab === 'vermieten' && b.status === 'angenommen') {
+      actions = `<button class="btn btn-dark btn-sm" data-act="abgeschlossen" data-id="${b.id}">Rückgabe bestätigen</button>${chat}`;
+    } else if (b.status === 'angenommen') {
+      actions = chat;
+    } else if (b.status === 'abgeschlossen' && !S.hasReviewed(b.id)) {
+      actions = `<button class="btn btn-primary btn-sm" data-act="review" data-id="${b.id}">${esc(firstName(other.name))} bewerten</button>`;
+    }
+    return `<article class="booking">
+      <a class="booking-top" href="#tool-${t.id}">
+        ${photoHTML(t, 'ph-sm')}
+        <div class="booking-body">
+          <span class="status ${b.status}">${labels[b.status]}</span>
+          <b>${esc(t.title)}</b>
+          <span class="meta">${fmtDate(b.start)} – ${fmtDate(b.end)} · ${plural(b.days, 'Tag', 'Tage')} · ${euro(b.total)}</span>
+          <span class="meta">${tab === 'mieten' ? 'von' : 'an'} ${esc(other.name)}</span>
+        </div>
+      </a>
+      ${b.message && b.status === 'angefragt' ? `<p class="booking-msg">„${esc(b.message)}“</p>` : ''}
+      ${actions ? `<div class="booking-actions">${actions}</div>` : ''}
+    </article>`;
+  }
+
+  function openReview(bookingId) {
+    const b = S.booking(bookingId);
+    const isRenter = b.renterId === S.me().id;
+    const other = S.user(isRenter ? b.ownerId : b.renterId);
+    const t = S.tool(b.toolId);
+    const dlg = document.getElementById('dlg');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>Wie lief es mit ${esc(other.name)}?</h2>
+      <p class="hint">${esc(t.title)} · ${fmtDate(b.start)} – ${fmtDate(b.end)}</p>
+      <fieldset class="field"><legend>Sterne</legend>
+        <div class="star-input">${[1, 2, 3, 4, 5].map((n) => `<input type="radio" name="st" id="st${n}" value="${n}"><label for="st${n}" aria-label="${n} von 5 Sternen">${star(34)}</label>`).join('')}</div>
+        <span class="err" id="st-err"></span></fieldset>
+      <div class="field"><label for="rt">Kurzer Kommentar <span class="hint">(optional)</span></label>
+        <textarea id="rt" maxlength="300" placeholder="${isRenter ? 'Zustand, Übergabe, Kontakt' : 'Pünktlich, sorgfältig?'}"></textarea></div>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="rok">Bewertung abgeben</button></div>
+    </form>`;
+    const paintStars = () => {
+      const v = +(dlg.querySelector('input[name=st]:checked') || {}).value || 0;
+      dlg.querySelectorAll('.star-input label').forEach((l, i) => l.classList.toggle('on', i < v));
+    };
+    dlg.querySelectorAll('input[name=st]').forEach((r) => { r.onchange = paintStars; });
+    document.getElementById('rok').onclick = (e) => {
+      const sel = dlg.querySelector('input[name=st]:checked');
+      if (!sel) { e.preventDefault(); document.getElementById('st-err').textContent = 'Bitte wähle 1 bis 5 Sterne.'; return; }
+      S.addReview(bookingId, +sel.value, document.getElementById('rt').value.trim());
+      toast('Danke für deine Bewertung');
+      setTimeout(render, 0);
+    };
+    dlg.showModal();
+  }
+
+  // ---------- Profil ----------
+  function screenProfile(id) {
+    const meId = S.me().id;
+    const u = S.user(id || meId);
+    if (!u) return notFound();
+    const own = u.id === meId;
+    const r = S.ratingFor(u.id);
+    const tools = S.db.tools.filter((t) => t.ownerId === u.id);
+    const rentals = S.db.bookings.filter((b) => b.ownerId === u.id && b.status === 'abgeschlossen').length;
+    const favs = own ? S.favorites().length : 0;
+
+    $app.innerHTML = `
+      <div class="screen">
+        ${own ? '' : `<div class="backbar"><button class="icon-btn" id="back" aria-label="Zurück">${icon('back')}</button></div>`}
+        <div class="profile-head">
+          <div class="avatar lg">${initials(u.name)}</div>
+          <div><h1>${esc(u.name)}</h1>
+            <div class="meta">${esc(u.district)} · dabei seit ${fmtDate(u.memberSince, { month: 'long', year: 'numeric' })}</div></div>
+        </div>
+        <p class="profile-stats">${r.count ? `<span>${star(15)}<b>${dec(r.avg)}</b> aus ${plural(r.count, 'Bewertung', 'Bewertungen')}</span>` : '<span>Noch keine Bewertungen</span>'}<span>${plural(tools.length, 'Inserat', 'Inserate')}</span><span>${rentals}× vermietet</span></p>
+        ${own ? `<a class="list-link" href="#gemerkt">${icon('heart', 20)}<span>Gemerkt</span><span class="meta">${favs}</span>${icon('next', 18)}</a>` : ''}
+        <section class="ad-section"><h2>${own ? 'Deine Inserate' : 'Inserate von ' + esc(firstName(u.name))}</h2>
+        ${tools.length ? `<div class="grid">${tools.map((t) => itemCard(t)).join('')}</div>`
+          : `<div class="empty"><p>${own ? 'Du hast noch nichts eingestellt.' : 'Keine Inserate.'}</p>${own ? '<a class="btn btn-dark btn-sm" href="#einstellen">Werkzeug einstellen</a>' : ''}</div>`}</section>
+        <section class="ad-section"><h2>Bewertungen</h2>
+          ${r.count ? r.list.slice().reverse().slice(0, 8).map(reviewHTML).join('') : '<p class="hint">Noch keine Bewertungen.</p>'}</section>
+        ${own ? `
+        <section class="demo-box">
+          <h2>Prototyp</h2>
+          <p class="hint">Alle Personen, Inserate, Nachrichten, Buchungen und Bewertungen sind Testdaten aus dem Generator. Gespeichert wird nur in diesem Browser.</p>
+          <div class="field"><label for="who">Ansehen als</label>
+            <select id="who">${S.db.users.map((x) => `<option value="${x.id}" ${x.id === meId ? 'selected' : ''}>${esc(x.name)} · ${esc(x.district)}</option>`).join('')}</select></div>
+          <p class="hint">Bisher ${S.db.events.length} App-Ereignisse aufgezeichnet (Suche, Aufrufe, Merken, Nachrichten, Anfragen, Bewertungen).</p>
+          <div class="booking-actions">
+            <button class="btn btn-dark btn-sm" id="exp">Daten als JSON kopieren</button>
+            <button class="btn btn-ghost btn-sm" id="rst">Testdaten zurücksetzen</button>
+          </div>
+        </section>` : ''}
+      </div>`;
+
+    const b = document.getElementById('back');
+    if (b) b.onclick = back('#suche');
+    if (!own) return;
+    document.getElementById('who').onchange = (e) => {
+      S.setCurrentUser(e.target.value);
+      toast('Du siehst die App jetzt als ' + S.me().name);
+      render();
+    };
+    document.getElementById('exp').onclick = async () => {
+      const json = S.exportJSON();
+      try {
+        await navigator.clipboard.writeText(json);
+        toast('JSON kopiert (' + Math.round(json.length / 1024) + ' KB). In eine .json-Datei einfügen.');
+      } catch (e) {
+        toast('Kopieren nicht erlaubt. Bitte im Browser die Zwischenablage freigeben.');
+      }
+    };
+    document.getElementById('rst').onclick = () => {
+      const dlg = document.getElementById('dlg');
+      dlg.innerHTML = `<form method="dialog">
+        <h2>Testdaten zurücksetzen?</h2>
+        <p>Deine Anfragen, Inserate, Nachrichten und Bewertungen in diesem Browser gehen verloren. Die Ausgangsdaten werden neu erzeugt.</p>
+        <div class="row-btns"><button class="btn btn-ghost" value="cancel">Abbrechen</button><button class="btn btn-dark" style="flex:1" value="ok" id="rstok">Zurücksetzen</button></div>
+      </form>`;
+      document.getElementById('rstok').onclick = () => {
+        S.reset();
+        toast('Testdaten zurückgesetzt');
+        setTimeout(render, 0);
+      };
+      dlg.showModal();
+    };
+  }
+
+  function notFound() {
+    $app.innerHTML = `<div class="screen"><div class="empty"><h1>Nicht gefunden</h1><p>Diese Seite gibt es nicht (mehr).</p><a class="btn btn-dark btn-sm" href="#suche">Zur Suche</a></div></div>`;
+  }
+
+  // ---------- Navigation ----------
+  function renderNav(active) {
+    const req = openRequests(), unread = S.unreadCount();
+    const badge = (n, label) => (n ? `<span class="badge" aria-label="${label}">${n}</span>` : '');
+    const items = [
+      ['suche', 'Suchen', icon('search', 24)],
+      ['nachrichten', 'Nachrichten', icon('chat', 24) + badge(unread, unread === 1 ? 'eine ungelesene Unterhaltung' : unread + ' ungelesene Unterhaltungen')],
+      ['einstellen', 'Einstellen', `<span class="plus">${icon('plus', 22)}</span>`],
+      ['buchungen', 'Buchungen', icon('cal', 24) + badge(req, req === 1 ? 'eine offene Anfrage' : req + ' offene Anfragen')],
+      ['profil', 'Profil', icon('user', 24)],
+    ];
+    $nav.innerHTML = items.map(([k, label, ic]) =>
+      `<a href="#${k}${k === 'buchungen' && req ? '-vermieten' : ''}" ${active === k ? 'aria-current="page"' : ''}><span class="nav-ic">${ic}</span><span>${label}</span></a>`).join('');
+  }
+
+  let currentRoute = null;
+  function render() {
+    const [route, a, b] = (location.hash.replace(/^#/, '') || 'suche').split('-');
+    currentRoute = route;
+    const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil' }[route] || route;
+    document.body.dataset.route = route;
+    renderNav(navKey);
+    switch (route) {
+      case 'suche': screenSearch(); break;
+      case 'tool': screenTool(a); break;
+      case 'buchen': screenBook(a); break;
+      case 'einstellen': screenCreate(); break;
+      case 'nachrichten': screenMessages(); break;
+      case 'chat': screenChat(a, b); break;
+      case 'gemerkt': screenFavorites(); break;
+      case 'buchungen': screenBookings(a); break;
+      case 'profil': screenProfile(a); break;
+      default: notFound();
+    }
+  }
+
+  let lastRoute = null;
+  window.addEventListener('hashchange', () => {
+    render();
+    const r = location.hash.replace(/^#/, '').split('-')[0];
+    if (r !== lastRoute && r !== 'chat') window.scrollTo(0, 0);
+    lastRoute = r;
+  });
+  S.log('app_opened', {});
+  render();
+})();

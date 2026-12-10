@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1F2326">
+<title>Toolloop Prototyp</title>
+<meta name="claude:search" content="Klickbarer Prototyp einer Mietplattform für Werkzeuge in der Nachbarschaft. Man sucht Werkzeuge im Umkreis, sieht Zustand und Preis, fragt einen Zeitraum an, nimmt als Vermieter Anfragen an und bewertet sich gegenseitig. Handy-App-Optik in Gelb, Graphit und Kreide mit Testdaten.">
+<style>:root{color-scheme:light}</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="app">
+  <main id="view"></main>
+</div>
+<nav class="nav" id="nav" aria-label="Hauptmenü"></nav>
+<div class="toast" id="toast" role="status" hidden></div>
+<dialog id="dlg" aria-label="Bewertung"></dialog>
+<noscript><p style="padding:16px">Der Prototyp braucht JavaScript.</p></noscript>
+<script src="js/seed.js"></script>
+<script src="js/store.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
