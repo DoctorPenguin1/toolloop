@@ -281,7 +281,7 @@
     const favs = S.favCount(t.id);
     S.log('tool_viewed', { toolId: t.id });
 
-    $app.innerHTML = `
+    $app.innerHTML = `<div class="detail"><div class="ad-main">
       <div class="gallery-wrap is-empty">
         <div class="gallery" id="gal" tabindex="0" aria-label="Fotos von ${esc(t.title)}, mit Pfeiltasten wechseln">
           ${photoSrcs(t).map((src, i) => `<div class="slide"><img src="${esc(src)}" alt="${esc(t.title)}, Foto ${i + 1}" data-slide></div>`).join('')}
@@ -291,7 +291,14 @@
         ${heartBtn(t, 'over over-right')}
         <span class="galcount" id="galcount" aria-live="polite"></span>
       </div>
-      <div class="screen has-actionbar">
+      <div class="ad-body">
+        ${t.description ? `<section class="ad-section ad-desc"><h2>Beschreibung</h2><p>${esc(t.description)}</p></section>` : ''}
+        ${more.length ? `<section class="ad-section ad-more"><h2>Mehr von ${esc(firstName(o.name))}</h2>
+          <div class="hscroll">${more.map((x) => itemCard(x)).join('')}</div></section>` : ''}
+        <section class="ad-section ad-reviews"><h2>Bewertungen zu diesem Werkzeug</h2>
+          ${rTool.count ? rTool.list.slice().reverse().map(reviewHTML).join('') : '<p class="hint">Noch niemand hat dieses Werkzeug bewertet.</p>'}</section>
+      </div></div>
+      <aside class="ad-side">
         <div class="ad-head">
           <div class="price-lg">${euro(t.pricePerDay)}<span> / Tag</span></div>
           <h1>${esc(t.title)}</h1>
@@ -305,22 +312,17 @@
             ? `<select id="buf" class="inline-select">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${n === S.bufferOf(t) ? 'selected' : ''}>${bufferText(n)}</option>`).join('')}</select>`
             : bufferText(S.bufferOf(t))}</dd></div>
         </dl>
-        ${t.description ? `<section class="ad-section"><h2>Beschreibung</h2><p>${esc(t.description)}</p></section>` : ''}
+        <div class="actionbar">
+          ${own ? '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>'
+            : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a><a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}
+        </div>
         <a class="seller" href="#profil-${o.id}">
           <div class="avatar">${initials(o.name)}</div>
           <div class="seller-body"><b>${esc(o.name)}</b>
             <span class="meta">${rOwner.count ? `${star(13)} ${dec(rOwner.avg)} (${rOwner.count}) · ` : ''}dabei seit ${fmtDate(o.memberSince, { month: 'short', year: 'numeric' })}</span></div>
           ${icon('next', 20)}
         </a>
-        ${more.length ? `<section class="ad-section"><h2>Mehr von ${esc(firstName(o.name))}</h2>
-          <div class="hscroll">${more.map((x) => itemCard(x)).join('')}</div></section>` : ''}
-        <section class="ad-section"><h2>Bewertungen zu diesem Werkzeug</h2>
-          ${rTool.count ? rTool.list.slice().reverse().map(reviewHTML).join('') : '<p class="hint">Noch niemand hat dieses Werkzeug bewertet.</p>'}</section>
-      </div>
-      <div class="actionbar">
-        ${own ? '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>'
-          : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a><a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}
-      </div>`;
+      </aside></div>`;
 
     document.getElementById('back').onclick = back('#suche');
     const $buf = document.getElementById('buf');
@@ -925,7 +927,7 @@
       ['buchungen', 'Buchungen', icon('cal', 24) + badge(req, req === 1 ? 'eine Buchung wartet auf dich' : req + ' Buchungen warten auf dich')],
       ['profil', 'Profil', icon('user', 24)],
     ];
-    $nav.innerHTML = items.map(([k, label, ic]) =>
+    $nav.innerHTML = `<a class="nav-brand" href="#suche" aria-label="Toolloop Startseite">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>` + items.map(([k, label, ic]) =>
       `<a href="#${k}${k === 'buchungen' ? (td.owner || !td.renter ? '-vermieten' : '-mieten') : ''}" ${active === k ? 'aria-current="page"' : ''}><span class="nav-ic">${ic}</span><span>${label}</span></a>`).join('');
   }
 

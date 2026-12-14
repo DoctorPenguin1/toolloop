@@ -330,3 +330,72 @@ body[data-route="login"] .nav { display: none; }
 .login-btn:hover { background: var(--gelbhell); }
 .login-btn:focus-visible { outline: 3px solid var(--messing); outline-offset: 2px; }
 .login-btn .avatar { width: 40px; height: 40px; font-size: 14px; }
+
+/* ---------- Inserat: Spalten (mobil eine Spalte in der gewohnten Reihenfolge) ---------- */
+.detail { display: flex; flex-direction: column; gap: 16px; padding-bottom: 84px; }
+.ad-main, .ad-side, .ad-body { display: contents; }
+.detail .ad-head { order: 1; } .detail .specs { order: 2; } .detail .ad-desc { order: 3; }
+.detail .seller { order: 4; } .detail .ad-more { order: 5; } .detail .ad-reviews { order: 6; }
+.detail :is(.ad-head, .specs, .ad-desc, .seller, .ad-more, .ad-reviews) { margin: 0 16px; }
+.nav .nav-brand { display: none; }
+
+/* ---------- Desktop: Webseite statt Handy-Spalte ---------- */
+@media (min-width: 1024px) {
+  :root { --nav-h: 64px; }
+  body { background: var(--kreide); }
+  .app { max-width: none; box-shadow: none; padding: var(--nav-h) 0 48px; }
+  #view { max-width: 1200px; margin: 0 auto; padding: 0 32px; }
+  body:is([data-route="nachrichten"], [data-route="chat"], [data-route="buchungen"], [data-route="buchen"], [data-route="einstellen"], [data-route="login"]) #view { max-width: 760px; }
+  .screen { padding: 24px 0 0; gap: 20px; }
+  h1 { font-size: 28px; }
+
+  /* Menü oben */
+  .nav { top: 0; bottom: auto; max-width: none; padding: 0 max(32px, calc((100% - 1136px) / 2)); gap: 4px; align-items: center; }
+  .nav a.nav-brand { display: flex; flex: none; flex-direction: row; align-items: center; gap: 10px; margin-right: auto; color: var(--kreide); text-decoration: none; }
+  .nav-brand .brand-word { font-size: 20px; }
+  .nav-brand .brand-word span { color: var(--gelb); }
+  .nav a:not(.nav-brand) { flex: none; flex-direction: row; gap: 8px; height: 44px; padding: 0 14px; font-size: 14px; border-radius: 22px; }
+  .nav a:not(.nav-brand):hover { background: rgba(246, 243, 236, .08); color: var(--kreide); }
+  .nav a[aria-current="page"], .nav a[aria-current="page"]:hover { color: var(--gelb); }
+  .nav .nav-ic { height: auto; }
+  .nav a:has(.badge) { gap: 14px; }
+  .nav .badge { top: -9px; left: auto; right: -12px; }
+  .nav-brand [stroke="#1F2326"] { stroke: var(--gelb); }
+  .nav-brand [fill="#1F2326"] { fill: var(--gelb); }
+  .nav .nav-ic svg { width: 20px; height: 20px; }
+  .nav .plus { width: 28px; height: 28px; }
+  .nav .plus svg { width: 18px; height: 18px; }
+
+  /* Suche: Feld und Ort in einer Zeile, Raster mit mehr Spalten */
+  .feed-head { top: var(--nav-h); flex-direction: row; align-items: center; gap: 16px; padding: 20px 0 12px; }
+  .feed-head .searchfield { order: 1; flex: 1; height: 52px; border-radius: 26px; }
+  .feed-head .topbar { order: 2; }
+  .feed-head .brand { display: none; }
+  .chips { margin: 0; padding: 2px 0; flex-wrap: wrap; overflow: visible; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 28px 20px; }
+  .map svg { max-height: 68vh; }
+
+  /* Inserat: Fotos und Text links, Preis, Aktionen und Vermieter rechts */
+  .detail { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 40px; align-items: start; padding: 24px 0 0; }
+  .ad-main { display: flex; flex-direction: column; gap: 28px; }
+  .ad-body { display: flex; flex-direction: column; gap: 28px; }
+  .ad-side { display: flex; flex-direction: column; gap: 16px; position: sticky; top: calc(var(--nav-h) + 24px); }
+  .detail :is(.ad-head, .specs, .ad-desc, .seller, .ad-more, .ad-reviews) { margin: 0; }
+  .gallery-wrap { border-radius: var(--r-lg); overflow: hidden; }
+  .gallery { max-height: 72vh; }
+  .ad-side .ad-head h1 { font-size: 24px; }
+  .ad-side .actionbar { order: 2; } .detail .specs { order: 3; }
+  .ad-side .actionbar { position: static; max-width: none; margin: 0; padding: 0; border: 0; background: transparent; }
+  .hscroll { margin: 0; padding: 0 0 4px; grid-auto-columns: calc((100% - 36px) / 4); }
+
+  /* Aktionsleisten und Chat-Eingabe unten in der Inhaltsspalte */
+  .actionbar { position: sticky; bottom: 0; max-width: none; margin: 20px 0 0; padding: 12px 0; }
+  .has-actionbar { padding-bottom: 0; }
+  .composer { bottom: 0; max-width: 760px; padding: 12px 32px 16px; border-top: 0; }
+  .chat-head { top: var(--nav-h); padding: 12px 0; }
+  .chat-tool { margin: 0 -16px; border-radius: var(--r-lg); border: 0; padding: 10px 16px; }
+  .toast { bottom: 32px; }
+
+  /* Dialoge mittig statt Blatt von unten */
+  dialog { border-radius: 24px; margin: auto; max-width: 520px; padding: 24px; }
+}
