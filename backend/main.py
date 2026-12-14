@@ -56,6 +56,16 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 app = FastAPI(title="Toolloop", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
+
+@app.middleware("http")
+async def revalidate_frontend(request, call_next):
+    """HTML, CSS und JS bei jedem Aufruf prüfen lassen, damit neue Versionen sofort ankommen."""
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith(("/css/", "/js/")) or p == "/manifest.webmanifest":
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 # Änderungszähler: das Frontend fragt regelmäßig nach und lädt nur bei Änderungen neu
 _rev = int(time.time() * 1000)
 

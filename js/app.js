@@ -34,6 +34,15 @@
     search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/>',
     cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    // Kategorie-Symbole für Inserate ohne Foto
+    'cat-Bohren & Schrauben': '<path d="M3 7h11v5H3zM14 9.5h7"/><path d="M6 12l-1 7h4l1-7"/>',
+    'cat-Sägen': '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.5"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',
+    'cat-Schleifen': '<path d="M3 15h18v4H3z"/><path d="M6 15v-5h12v5M12 10V5h5"/>',
+    'cat-Garten': '<path d="M12 21V11"/><path d="M12 11C12 6 9 3 4 3c0 5 3 8 8 8zM12 14c0-4 3-7 8-7 0 4-3 7-8 7z"/>',
+    'cat-Leitern': '<path d="M7 3v18M17 3v18M7 7h10M7 12h10M7 17h10"/>',
+    'cat-Reinigung': '<path d="M9 9h6v12H9zM10 9V6h4v3M14 6h3l2-2M17 9l3-1M17 6l3 1"/>',
+    'cat-Messen': '<path d="M3 16L16 3l5 5L8 21z"/><path d="M7 12l2 2M10 9l2 2M13 6l2 2"/>',
+    'cat-sonst': '<path d="M14 6a4 4 0 00-5 5L3 17l4 4 6-6a4 4 0 005-5l-3 3-3-3z"/>',
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/>',
     chat: '<path d="M4 5h16v11H9l-5 4z"/>',
     pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0114 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
@@ -47,6 +56,7 @@
     grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
     map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
   };
+  const catIcon = (cat, size) => icon(ICON['cat-' + cat] ? 'cat-' + cat : 'cat-sonst', size);
   const icon = (name, size) => `<svg viewBox="0 0 24 24" width="${size || 22}" height="${size || 22}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
   const STAR_PATH = 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z';
   const star = (size) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="currentColor"><path d="${STAR_PATH}"/></svg>`;
@@ -67,7 +77,7 @@
   function photoHTML(t, cls) {
     const src = photoSrcs(t)[0];
     return `<div class="ph ${cls || ''}">
-      <span class="ph-empty">${icon('camera', 20)}<span>Foto folgt</span></span>
+      <span class="ph-empty">${catIcon(t.category, 40)}<span>Foto folgt</span></span>
       ${src ? `<img src="${esc(src)}" alt="" loading="lazy" data-ph>` : ''}</div>`;
   }
   // fehlende Bilddateien still entfernen, dann bleibt der Platzhalter sichtbar
@@ -286,7 +296,7 @@
         <div class="gallery" id="gal" tabindex="0" aria-label="Fotos von ${esc(t.title)}, mit Pfeiltasten wechseln">
           ${photoSrcs(t).map((src, i) => `<div class="slide"><img src="${esc(src)}" alt="${esc(t.title)}, Foto ${i + 1}" data-slide></div>`).join('')}
         </div>
-        <div class="gallery-empty">${icon('camera', 22)}<span>${own ? 'Füge ein Foto hinzu, damit Mieter den Zustand sehen.' : 'Noch kein Foto hochgeladen'}</span></div>
+        <div class="gallery-empty">${catIcon(t.category, 30)}<span>${own ? 'Füge ein Foto hinzu, damit Mieter den Zustand sehen.' : 'Noch kein Foto hochgeladen'}</span></div>
         <button class="icon-btn over over-left" id="back" aria-label="Zurück">${icon('back')}</button>
         ${heartBtn(t, 'over over-right')}
         <span class="galcount" id="galcount" aria-live="polite"></span>
@@ -949,7 +959,11 @@
           <div><h1>${esc(u.name)}</h1>
             <div class="meta">${esc(u.district)} · dabei seit ${fmtDate(u.memberSince, { month: 'long', year: 'numeric' })}</div></div>
         </div>
-        <p class="profile-stats">${r.count ? `<span>${star(15)}<b>${dec(r.avg)}</b> aus ${plural(r.count, 'Bewertung', 'Bewertungen')}</span>` : '<span>Noch keine Bewertungen</span>'}<span>${plural(tools.length, 'Inserat', 'Inserate')}</span><span>${rentals}× vermietet</span></p>
+        <dl class="profile-stats">
+          <div><dt>${r.count ? plural(r.count, 'Bewertung', 'Bewertungen') : 'Bewertungen'}</dt><dd>${r.count ? `${star(16)}${dec(r.avg)}` : '–'}</dd></div>
+          <div><dt>${tools.length === 1 ? 'Inserat' : 'Inserate'}</dt><dd>${tools.length}</dd></div>
+          <div><dt>vermietet</dt><dd>${rentals}×</dd></div>
+        </dl>
         ${own ? `<a class="list-link" href="#gemerkt">${icon('heart', 20)}<span>Gemerkt</span><span class="meta">${favs}</span>${icon('next', 18)}</a>` : ''}
         <section class="ad-section"><h2>${own ? 'Deine Inserate' : 'Inserate von ' + esc(firstName(u.name))}</h2>
         ${tools.length ? `<div class="grid">${tools.map((t) => itemCard(t)).join('')}</div>`
