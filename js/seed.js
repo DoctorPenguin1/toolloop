@@ -131,7 +131,7 @@
         const start = addDays(cursor, int(2, 20));
         const end = addDays(start, days - 1);
         cursor = addDays(end, 1);
-        if (end >= today) break;
+        if (end >= addDays(today, -6)) break; // Platz für laufende Mieten lassen
         const id = 'b' + (++b);
         bookings.push({
           id, toolId: tool.id, renterId: renter.id, ownerId: tool.ownerId,
@@ -157,10 +157,14 @@
     // Ein paar künftige Buchungen, damit der Kalender belegte Tage zeigt
     // und die Vermieter-Ansicht offene Anfragen hat.
     const future = [
-      { tool: 0, renter: 'u3', offset: 3, days: 2, status: 'angenommen' },
-      { tool: 9, renter: 'u1', offset: 6, days: 1, status: 'angenommen' },
+      { tool: 0, renter: 'u3', offset: 3, days: 2, status: 'bestaetigt' },
+      { tool: 9, renter: 'u1', offset: 6, days: 1, status: 'bestaetigt' },
       { tool: 3, renter: 'u6', offset: 2, days: 2, status: 'angefragt' }, // Anfrage an u1
       { tool: 14, renter: 'u1', offset: 9, days: 3, status: 'angefragt' },
+      // laufende Miete von u1, Übergabe mit Foto dokumentiert
+      { tool: 16, renter: 'u1', offset: -2, days: 4, status: 'laeuft', handover: 'Mit Flächenreiniger, Lanze und Schlauch.' },
+      // Rückgabe überfällig: Ende war gestern, zeigt den Status "Verspätet"
+      { tool: 18, renter: 'u1', offset: -4, days: 3, status: 'laeuft', handover: 'Behälter leer und sauber.' },
     ];
     const messages = [];
     let m = 0;
@@ -171,11 +175,16 @@
       const tool = tools[f.tool];
       const start = addDays(today, f.offset);
       const text = f.status === 'angefragt' ? 'Hallo, ich bräuchte das fürs Wochenende.' : '';
-      bookings.push({
+      const bk = {
         id: 'b' + (++b), toolId: tool.id, renterId: f.renter, ownerId: tool.ownerId,
         start: iso(start), end: iso(addDays(start, f.days - 1)), days: f.days, total: f.days * tool.pricePerDay,
-        status: f.status, message: text, createdAt: iso(addDays(today, -1)),
-      });
+        status: f.status, message: text, createdAt: iso(f.offset > 0 ? addDays(today, -1) : addDays(start, -3)),
+      };
+      if (f.handover) {
+        // Testfoto aus img/werkzeuge als Zustandsfoto der Übergabe
+        bk.handover = { photos: ['img/werkzeuge/' + tool.id + '.jpg'], note: f.handover, by: tool.ownerId, at: at(-f.offset, 17, 30) };
+      }
+      bookings.push(bk);
       if (text) msg(tool.id, f.renter, tool.ownerId, text, at(1, 18, 40));
     });
 
@@ -187,7 +196,7 @@
     msg(t10.id, t10.ownerId, 'u1', 'Abholung ab 17 Uhr passt mir am besten. Die Adresse schicke ich dir am Vortag.', at(0, 8, 51));
     msg(t14.id, 'u5', t14.ownerId, 'Hi, passt die Leiter in einen Kombi? Ich will damit an die Dachrinne.', at(0, 7, 58));
 
-    return { version: 2, currentUserId: 'u1', users, tools, bookings, reviews, messages, favorites: [], reads: {}, events: [] };
+    return { version: 3, currentUserId: 'u1', users, tools, bookings, reviews, messages, favorites: [], reads: {}, events: [] };
   }
 
   window.ToolloopSeed = { generate, CATEGORIES, CONDITIONS, iso, addDays };

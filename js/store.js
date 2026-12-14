@@ -3,7 +3,7 @@
 // Die events sind die "App-Ereignisse" aus der Architektur und lassen sich als JSON exportieren.
 (function () {
   'use strict';
-  const KEY = 'toolloop.v3';
+  const KEY = 'toolloop.v4';
   const { generate, iso } = window.ToolloopSeed;
 
   let db = null;
@@ -63,17 +63,43 @@
       .sort((a, b) => a.dist - b.dist);
   }
 
-  // Tage, an denen ein Werkzeug nicht verfügbar ist (angenommene Buchungen)
+  // ---- Buchungsstatus ----
+  // Ablauf laut CLAUDE.md: Angefragt, Bestätigt, Übergabe, Läuft, Rückgabe, Abgeschlossen.
+  // Übergabe und Rückgabe werden mit Fotos dokumentiert und von der Gegenseite bestätigt.
+  // "Verspätet" wird aus dem Datum abgeleitet; Schaden und Streitfall folgen in Sprint 3.
+  const FLOW = ['angefragt', 'bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe', 'abgeschlossen'];
+  const ACTIVE = ['bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe'];
+  const todayISO = () => iso(new Date());
+  const isLate = (b) => (b.status === 'laeuft' || b.status === 'uebergabe') && b.end < todayISO();
+
+  // Puffertag(e) zwischen Buchungen, vom Vermieter je Werkzeug einstellbar
+  const bufferOf = (t) => (t && Number.isInteger(t.bufferDays) ? t.bufferDays : 1);
+  function setBuffer(toolId, days) {
+    const t = tool(toolId);
+    const from = bufferOf(t);
+    t.bufferDays = days;
+    log('tool_buffer_changed', { toolId, from, to: days });
+  }
+
+  // Tage, an denen ein Werkzeug nicht verfügbar ist: Map Datum -> 'belegt' | 'puffer'.
+  // Eine verspätete Rückgabe blockiert bis heute.
   function blockedDays(toolId) {
-    const set = new Set();
+    const map = new Map();
+    const buf = bufferOf(tool(toolId));
+    const add = (dt, kind) => { const k = iso(dt); if (map.get(k) !== 'belegt') map.set(k, kind); };
     db.bookings
-      .filter((b) => b.toolId === toolId && b.status === 'angenommen')
+      .filter((b) => b.toolId === toolId && ACTIVE.includes(b.status))
       .forEach((b) => {
         const d = new Date(b.start + 'T00:00');
-        const end = new Date(b.end + 'T00:00');
-        while (d <= end) { set.add(iso(d)); d.setDate(d.getDate() + 1); }
+        const lastISO = isLate(b) ? todayISO() : b.end;
+        const end = new Date(lastISO + 'T00:00');
+        while (d <= end) { add(d, 'belegt'); d.setDate(d.getDate() + 1); }
+        for (let i = 1; i <= buf; i++) {
+          const after = new Date(end); after.setDate(after.getDate() + i); add(after, 'puffer');
+          const before = new Date(b.start + 'T00:00'); before.setDate(before.getDate() - i); add(before, 'puffer');
+        }
       });
-    return set;
+    return map;
   }
 
   // ---- Merken ----
@@ -163,14 +189,29 @@
     return b;
   }
 
-  function setBookingStatus(id, status) {
+  const STATUS_TEXT = {
+    bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen',
+    uebergabe: 'Übergabe dokumentiert, bitte bestätigen', laeuft: 'Übergabe bestätigt, Miete läuft',
+    rueckgabe: 'Rückgabe dokumentiert, bitte bestätigen', abgeschlossen: 'Rückgabe bestätigt, Miete abgeschlossen',
+  };
+
+  function setBookingStatus(id, status, extra) {
     const b = booking(id);
     const from = b.status;
     b.status = status;
-    const texts = { angenommen: 'Anfrage angenommen', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', abgeschlossen: 'Rückgabe bestätigt' };
+    b.history = b.history || [];
+    b.history.push({ status, at: new Date().toISOString(), by: db.currentUserId });
     const to = db.currentUserId === b.ownerId ? b.renterId : b.ownerId;
-    if (texts[status]) sendMessage(b.toolId, to, `${texts[status]}: ${fmt(b.start)} – ${fmt(b.end)}`, 'system');
-    log('booking_status_changed', { bookingId: id, from, to: status });
+    if (STATUS_TEXT[status]) sendMessage(b.toolId, to, `${STATUS_TEXT[status]}: ${fmt(b.start)} – ${fmt(b.end)}`, 'system');
+    log('booking_status_changed', Object.assign({ bookingId: id, from, to: status, late: from === 'laeuft' && b.end < todayISO() }, extra || {}));
+  }
+
+  // Zustandsprotokoll: Pflichtfotos bei Übergabe (Vermieter) und Rückgabe (Mieter)
+  function documentHandover(id, kind, photos, note) {
+    const b = booking(id);
+    b[kind === 'uebergabe' ? 'handover' : 'returned'] = { photos, note: note || '', by: db.currentUserId, at: new Date().toISOString() };
+    log('handover_documented', { bookingId: id, kind, photos: photos.length });
+    setBookingStatus(id, kind);
   }
 
   function addReview(bookingId, stars, text) {
@@ -193,7 +234,10 @@
       exportedAt: new Date().toISOString(),
       note: 'Testdaten aus dem Toolloop-Prototyp, keine echten Nutzerdaten.',
       users, tools: tools.map((t) => Object.assign({}, t, { photos: (t.photos || []).length })),
-      bookings, reviews, messages, favorites: favs, events,
+      bookings: bookings.map((b) => Object.assign({}, b,
+        b.handover ? { handover: Object.assign({}, b.handover, { photos: b.handover.photos.length }) } : {},
+        b.returned ? { returned: Object.assign({}, b.returned, { photos: b.returned.photos.length }) } : {})),
+      reviews, messages, favorites: favs, events,
     }, null, 2);
   }
 
@@ -202,6 +246,7 @@
   window.Store = {
     get db() { return db; }, save, reset, log,
     me, user, tool, booking, toolDistance, ratingFor, ratingForTool, search, blockedDays,
+    FLOW, isLate, bufferOf, setBuffer, documentHandover,
     isFav, toggleFav, favorites, favCount,
     thread, conversations, unreadCount, markRead, sendMessage,
     setCurrentUser, addTool, requestBooking, setBookingStatus, addReview, hasReviewed, exportJSON,

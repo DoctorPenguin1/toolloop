@@ -301,6 +301,9 @@
           <div><dt>Zustand</dt><dd>${esc(t.condition)}</dd></div>
           <div><dt>Kategorie</dt><dd>${esc(t.category)}</dd></div>
           <div><dt>Bewertung</dt><dd>${ratingHTML(rTool)}</dd></div>
+          <div><dt>${own ? '<label for="buf">Puffer zwischen Mieten</label>' : 'Puffer zwischen Mieten'}</dt><dd>${own
+            ? `<select id="buf" class="inline-select">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${n === S.bufferOf(t) ? 'selected' : ''}>${bufferText(n)}</option>`).join('')}</select>`
+            : bufferText(S.bufferOf(t))}</dd></div>
         </dl>
         ${t.description ? `<section class="ad-section"><h2>Beschreibung</h2><p>${esc(t.description)}</p></section>` : ''}
         <a class="seller" href="#profil-${o.id}">
@@ -320,6 +323,8 @@
       </div>`;
 
     document.getElementById('back').onclick = back('#suche');
+    const $buf = document.getElementById('buf');
+    if ($buf) $buf.onchange = () => { S.setBuffer(t.id, +$buf.value); toast('Puffer: ' + bufferText(+$buf.value)); };
     const gal = document.getElementById('gal');
     gal.querySelectorAll('img').forEach((img) => {
       const ok = () => { img.closest('.slide').classList.add('ok'); updateGallery(); };
@@ -363,7 +368,7 @@
         <div class="backbar"><a class="icon-btn" href="#tool-${t.id}" aria-label="Zurück">${icon('back')}</a><h1>Mieten anfragen</h1></div>
         ${miniTool(t, `${esc(o.name)} · ${euro(t.pricePerDay)} / Tag`)}
         <div class="cal" id="cal"></div>
-        <div class="legend"><span><s>12</s> belegt</span><span>Erst Start-, dann Endtag antippen</span></div>
+        <div class="legend"><span><s>12</s> belegt</span><span><i class="lg-buffer">12</i> Puffertag (${bufferText(S.bufferOf(t))})</span><span>Erst Start-, dann Endtag antippen</span></div>
         <div class="summary" id="sum"></div>
         <div class="field"><label for="msg">Nachricht an ${esc(o.name)} <span class="hint">(optional)</span></label>
           <textarea id="msg" maxlength="300" placeholder="Wofür brauchst du es? Wann passt dir die Abholung?"></textarea></div>
@@ -388,11 +393,11 @@
       for (let i = 0; i < first; i++) cells += '<span></span>';
       for (let d = 1; d <= daysIn; d++) {
         const key = iso(new Date(y, m, d));
-        const past = key < todayISO, isBlocked = blocked.has(key);
+        const past = key < todayISO, isBlocked = blocked.has(key), isBuffer = blocked.get(key) === 'puffer';
         const inRange = start && end && key >= start && key <= end;
         const isEdge = key === start || key === end;
-        const cls = ['day', isBlocked && 'booked', inRange && 'in-range', isEdge && 'edge'].filter(Boolean).join(' ');
-        const label = new Date(y, m, d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }) + (isBlocked ? ', belegt' : '');
+        const cls = ['day', isBlocked && (isBuffer ? 'buffer' : 'booked'), inRange && 'in-range', isEdge && 'edge'].filter(Boolean).join(' ');
+        const label = new Date(y, m, d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }) + (isBlocked ? (isBuffer ? ', Puffertag' : ', belegt') : '');
         cells += `<button class="${cls}" data-d="${key}" ${past || isBlocked ? 'disabled' : ''} aria-label="${label}" aria-pressed="${!!inRange || isEdge}">${d}</button>`;
       }
       document.getElementById('cal').innerHTML = `
@@ -447,6 +452,21 @@
     renderSum();
   }
 
+  // Fotos verkleinern, damit sie in den lokalen Speicher passen
+  function resizeImage(file, max, done) {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      done(c.toDataURL('image/jpeg', 0.72));
+    };
+    img.src = URL.createObjectURL(file);
+  }
+  const bufferText = (n) => (n === 0 ? 'kein Puffer' : plural(n, 'Tag', 'Tage'));
+
   // ---------- Werkzeug einstellen ----------
   function screenCreate() {
     const photos = [];
@@ -466,6 +486,9 @@
             <div class="price-input"><input type="number" id="price" min="1" max="500" step="1" inputmode="numeric" placeholder="8" aria-describedby="price-err"><span>€ / Tag</span></div><span class="err" id="price-err"></span></div>
           <div class="field"><label for="desc">Beschreibung <span class="hint">(optional)</span></label>
             <textarea id="desc" maxlength="400" placeholder="Was ist dabei? Worauf sollte man achten?"></textarea></div>
+          <fieldset class="field"><legend>Puffer zwischen zwei Mieten</legend>
+            <div class="seg seg-3">${[0, 1, 2].map((n) => `<input type="radio" name="buf" id="bf${n}" value="${n}" ${n === 1 ? 'checked' : ''}><label for="bf${n}">${bufferText(n)}</label>`).join('')}</div>
+            <span class="hint">Zeit zum Prüfen und Reinigen. Kommt ein Werkzeug zu spät zurück, fängt der Puffer die nächste Miete ab.</span></fieldset>
           <p class="hint">Mieter sehen nur deinen Stadtteil (${esc(S.me().district)}) und eine ungefähre Entfernung, nie deine Adresse.</p>
           <button class="btn btn-primary btn-block" type="submit">Inserat veröffentlichen</button>
         </form>
@@ -481,18 +504,7 @@
     }
 
     function addFile(file) {
-      const img = new Image();
-      img.onload = () => {
-        // verkleinern, damit es in den lokalen Speicher passt
-        const max = 900, s = Math.min(1, max / Math.max(img.width, img.height));
-        const c = document.createElement('canvas');
-        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        URL.revokeObjectURL(img.src);
-        if (photos.length < 4) photos.push(c.toDataURL('image/jpeg', 0.72));
-        renderPhotos();
-      };
-      img.src = URL.createObjectURL(file);
+      resizeImage(file, 900, (data) => { if (photos.length < 4) photos.push(data); renderPhotos(); });
     }
     renderPhotos();
 
@@ -516,6 +528,7 @@
       if (firstBad) { firstBad.focus(); return; }
       const t = S.addTool({
         title, category, pricePerDay: price, photos: photos.slice(),
+        bufferDays: +document.querySelector('input[name=buf]:checked').value,
         condition: document.querySelector('input[name=cond]:checked').value,
         description: document.getElementById('desc').value.trim(),
       });
@@ -616,7 +629,7 @@
     const list = S.db.bookings
       .filter((b) => (tab === 'mieten' ? b.renterId : b.ownerId) === meId)
       .sort((a, b) => b.start.localeCompare(a.start));
-    const isOpen = (b) => b.status === 'angefragt' || b.status === 'angenommen';
+    const isOpen = (b) => !['abgeschlossen', 'abgelehnt', 'storniert'].includes(b.status);
     const open = list.filter(isOpen), done = list.filter((b) => !isOpen(b));
     const pending = openRequests();
 
@@ -639,7 +652,9 @@
       btn.onclick = () => {
         const { act, id } = btn.dataset;
         if (act === 'review') return openReview(id);
-        const msgs = { angenommen: 'Anfrage angenommen', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', abgeschlossen: 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.' };
+        if (act === 'doc-uebergabe' || act === 'doc-rueckgabe') return openHandover(id, act.slice(4));
+        if (act === 'protokoll') return openProtocol(id);
+        const msgs = { bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', laeuft: 'Übergabe bestätigt. Die Miete läuft.', abgeschlossen: 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.' };
         S.setBookingStatus(id, act);
         toast(msgs[act]);
         render();
@@ -647,41 +662,128 @@
     });
   }
 
-  function openRequests() {
+  // Buchungen, bei denen ich gerade dran bin (für das Badge in der Navigation)
+  function todos() {
     const meId = S.me().id;
-    return S.db.bookings.filter((b) => b.ownerId === meId && b.status === 'angefragt').length;
+    const owner = S.db.bookings.filter((b) => b.ownerId === meId && ['angefragt', 'rueckgabe'].includes(b.status)).length;
+    const renter = S.db.bookings.filter((b) => b.renterId === meId && b.status === 'uebergabe').length;
+    return { owner, renter, all: owner + renter };
   }
+  const openRequests = () => todos().owner;
 
   function bookingHTML(b, tab) {
     const t = S.tool(b.toolId);
     const other = S.user(tab === 'mieten' ? b.ownerId : b.renterId);
-    const labels = { angefragt: 'Angefragt', angenommen: 'Zugesagt', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
     const chat = `<a class="btn btn-ghost btn-sm" href="#chat-${t.id}-${other.id}">${icon('chat', 18)}Nachricht</a>`;
-    let actions = '';
-    if (tab === 'vermieten' && b.status === 'angefragt') {
-      actions = `<button class="btn btn-primary btn-sm" data-act="angenommen" data-id="${b.id}">Annehmen</button><button class="btn btn-ghost btn-sm" data-act="abgelehnt" data-id="${b.id}">Ablehnen</button>`;
-    } else if (tab === 'mieten' && b.status === 'angefragt') {
-      actions = `<button class="btn btn-ghost btn-sm" data-act="storniert" data-id="${b.id}">Zurückziehen</button>${chat}`;
-    } else if (tab === 'vermieten' && b.status === 'angenommen') {
-      actions = `<button class="btn btn-dark btn-sm" data-act="abgeschlossen" data-id="${b.id}">Rückgabe bestätigen</button>${chat}`;
-    } else if (b.status === 'angenommen') {
-      actions = chat;
-    } else if (b.status === 'abgeschlossen' && !S.hasReviewed(b.id)) {
-      actions = `<button class="btn btn-primary btn-sm" data-act="review" data-id="${b.id}">${esc(firstName(other.name))} bewerten</button>`;
+    const owner = tab === 'vermieten', late = S.isLate(b);
+    const chatIcon = `<a class="btn btn-ghost btn-sm btn-icon" href="#chat-${t.id}-${other.id}" aria-label="Nachricht an ${esc(other.name)}">${icon('chat', 18)}</a>`;
+    const btn = (act, label, cls) => `<button class="btn ${cls || 'btn-ghost'} btn-sm" data-act="${act}" data-id="${b.id}">${label}</button>`;
+    let actions = '', next = '';
+    switch (b.status) {
+      case 'angefragt':
+        actions = owner ? btn('bestaetigt', 'Bestätigen', 'btn-primary') + btn('abgelehnt', 'Ablehnen') : btn('storniert', 'Zurückziehen') + chatIcon;
+        next = owner ? 'Du entscheidest über die Anfrage.' : `Wartet auf ${esc(firstName(other.name))}.`;
+        break;
+      case 'bestaetigt':
+        actions = owner ? btn('doc-uebergabe', `${icon('camera', 18)}Übergabe mit Fotos`, 'btn-dark') + chatIcon : chat;
+        next = owner ? 'Bei der Übergabe fotografierst du den Zustand.' : `${esc(firstName(other.name))} dokumentiert bei der Übergabe den Zustand mit Fotos.`;
+        break;
+      case 'uebergabe':
+        actions = owner ? chat : btn('laeuft', 'Übergabe bestätigen', 'btn-primary') + btn('protokoll', 'Fotos ansehen');
+        next = owner ? `Wartet auf die Bestätigung von ${esc(firstName(other.name))}.` : 'Prüf die Fotos und bestätige, dass du das Werkzeug so bekommen hast.';
+        break;
+      case 'laeuft':
+        actions = owner ? btn('protokoll', 'Übergabe-Fotos') + chatIcon : btn('doc-rueckgabe', `${icon('camera', 18)}Rückgabe mit Fotos`, 'btn-dark') + chatIcon;
+        next = late
+          ? (owner ? `Rückgabe war am ${fmtDate(b.end)} fällig. Der Puffertag hält die nächste Miete frei.` : `Rückgabe war am ${fmtDate(b.end)} fällig. Bitte bring es zurück oder schreib ${esc(firstName(other.name))}.`)
+          : `Rückgabe am ${fmtDate(b.end, { weekday: 'long', day: 'numeric', month: 'long' })}.`;
+        break;
+      case 'rueckgabe':
+        actions = owner ? btn('abgeschlossen', 'Rückgabe bestätigen', 'btn-primary') + btn('protokoll', 'Fotos vergleichen') : chat;
+        next = owner ? 'Vergleich die Fotos mit der Übergabe und bestätige die Rückgabe.' : `Wartet auf die Bestätigung von ${esc(firstName(other.name))}.`;
+        break;
+      case 'abgeschlossen':
+        if (!S.hasReviewed(b.id)) actions = btn('review', `${esc(firstName(other.name))} bewerten`, 'btn-primary');
+        if (b.handover) actions += btn('protokoll', 'Protokoll');
+        break;
     }
     return `<article class="booking">
       <a class="booking-top" href="#tool-${t.id}">
         ${photoHTML(t, 'ph-sm')}
         <div class="booking-body">
-          <span class="status ${b.status}">${labels[b.status]}</span>
+          <span class="status ${late ? 'verspaetet' : b.status}">${late ? 'Verspätet' : STATUS_LABEL[b.status]}</span>
           <b>${esc(t.title)}</b>
           <span class="meta">${fmtDate(b.start)} – ${fmtDate(b.end)} · ${plural(b.days, 'Tag', 'Tage')} · ${euro(b.total)}</span>
           <span class="meta">${tab === 'mieten' ? 'von' : 'an'} ${esc(other.name)}</span>
         </div>
       </a>
       ${b.message && b.status === 'angefragt' ? `<p class="booking-msg">„${esc(b.message)}“</p>` : ''}
+      ${S.FLOW.includes(b.status) && b.status !== 'abgeschlossen' ? flowHTML(b.status, late) : ''}
+      ${next ? `<p class="booking-next">${next}</p>` : ''}
       ${actions ? `<div class="booking-actions">${actions}</div>` : ''}
     </article>`;
+  }
+
+  const STATUS_LABEL = { angefragt: 'Angefragt', bestaetigt: 'Bestätigt', uebergabe: 'Übergabe', laeuft: 'Läuft', rueckgabe: 'Rückgabe', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
+
+  // Fortschritt im Ablauf als schmale Schrittleiste
+  function flowHTML(status, late) {
+    const i = S.FLOW.indexOf(status);
+    return `<ol class="flow ${late ? 'is-late' : ''}" aria-label="Schritt ${i + 1} von ${S.FLOW.length}: ${STATUS_LABEL[status]}">${S.FLOW.map((st, k) =>
+      `<li class="${k < i ? 'done' : k === i ? 'now' : ''}" title="${STATUS_LABEL[st]}"></li>`).join('')}</ol>`;
+  }
+
+  // Übergabe oder Rückgabe mit Pflichtfotos dokumentieren
+  function openHandover(bookingId, kind) {
+    const b = S.booking(bookingId);
+    const t = S.tool(b.toolId);
+    const other = S.user(S.me().id === b.ownerId ? b.renterId : b.ownerId);
+    const photos = [];
+    const isOut = kind === 'uebergabe';
+    const dlg = document.getElementById('dlg');
+    dlg.innerHTML = `<form method="dialog" id="hf">
+      <h2>${isOut ? 'Übergabe dokumentieren' : 'Rückgabe dokumentieren'}</h2>
+      <p class="hint">${esc(t.title)} · ${isOut ? 'an' : 'zurück an'} ${esc(other.name)}</p>
+      <fieldset class="field"><legend>Zustandsfotos <span class="hint">(mindestens 1)</span></legend>
+        <div class="photo-grid" id="hpg"></div><span class="err" id="hpg-err"></span></fieldset>
+      <div class="field"><label for="hn">Zustand und Zubehör <span class="hint">(optional)</span></label>
+        <textarea id="hn" maxlength="300" placeholder="${isOut ? 'Was ist dabei? Kratzer, Akkustand?' : 'Alles vollständig? Auffälligkeiten?'}"></textarea></div>
+      <p class="hint">${esc(firstName(other.name))} bestätigt danach in der App. ${isOut ? 'Erst dann läuft die Miete.' : 'Erst dann ist die Rückgabe abgeschlossen.'}</p>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" id="hsave" value="ok">Speichern und senden</button></div>
+    </form>`;
+    function renderHP() {
+      document.getElementById('hpg').innerHTML =
+        photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="Zustandsfoto ${i + 1}"><button type="button" class="pg-del" data-hdel="${i}" aria-label="Foto ${i + 1} entfernen">${icon('x', 16)}</button></div>`).join('') +
+        (photos.length < 4 ? `<label class="pg-add">${icon('camera', 24)}<span>${photos.length ? 'Weiteres Foto' : 'Foto aufnehmen'}</span><input type="file" id="hphoto" accept="image/*" capture="environment" multiple class="sr-only"></label>` : '');
+      dlg.querySelectorAll('[data-hdel]').forEach((x) => { x.onclick = () => { photos.splice(+x.dataset.hdel, 1); renderHP(); }; });
+      const input = document.getElementById('hphoto');
+      if (input) input.onchange = (e) => [...e.target.files].slice(0, 4 - photos.length).forEach((file) =>
+        resizeImage(file, 720, (data) => { if (photos.length < 4) photos.push(data); document.getElementById('hpg-err').textContent = ''; renderHP(); }));
+    }
+    renderHP();
+    document.getElementById('hsave').onclick = (e) => {
+      if (!photos.length) { e.preventDefault(); document.getElementById('hpg-err').textContent = 'Ohne Foto geht es nicht: Die Fotos klären später, ob ein Schaden schon da war.'; return; }
+      S.documentHandover(b.id, kind, photos.slice(), document.getElementById('hn').value.trim());
+      toast(S.save() ? (isOut ? 'Übergabe gesendet' : 'Rückgabe gesendet') : 'Speicher voll: Fotos fehlen nach dem Neuladen.');
+    };
+    dlg.onclose = () => render();
+    dlg.showModal();
+  }
+
+  // Zustandsprotokoll ansehen: Fotos von Übergabe und Rückgabe nebeneinander
+  function openProtocol(bookingId) {
+    const b = S.booking(bookingId);
+    const part = (p, label) => p ? `<section class="proto"><h3>${label} <span class="hint">${fmtDate(p.at.slice(0, 10))} · ${esc(S.user(p.by).name)}</span></h3>
+      <div class="proto-photos">${p.photos.map((src, i) => `<img src="${esc(src)}" alt="${label}, Foto ${i + 1}">`).join('')}</div>
+      ${p.note ? `<p>${esc(p.note)}</p>` : ''}</section>` : '';
+    const dlg = document.getElementById('dlg');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>Zustandsprotokoll</h2>
+      <p class="hint">${esc(S.tool(b.toolId).title)} · ${fmtDate(b.start)} – ${fmtDate(b.end)}</p>
+      ${part(b.handover, 'Übergabe')}${part(b.returned, 'Rückgabe')}
+      <div class="row-btns"><button class="btn btn-dark" style="flex:1">Schließen</button></div></form>`;
+    dlg.onclose = null;
+    dlg.showModal();
   }
 
   function openReview(bookingId) {
@@ -794,17 +896,17 @@
 
   // ---------- Navigation ----------
   function renderNav(active) {
-    const req = openRequests(), unread = S.unreadCount();
+    const td = todos(), req = td.all, unread = S.unreadCount();
     const badge = (n, label) => (n ? `<span class="badge" aria-label="${label}">${n}</span>` : '');
     const items = [
       ['suche', 'Suchen', icon('search', 24)],
       ['nachrichten', 'Nachrichten', icon('chat', 24) + badge(unread, unread === 1 ? 'eine ungelesene Unterhaltung' : unread + ' ungelesene Unterhaltungen')],
       ['einstellen', 'Einstellen', `<span class="plus">${icon('plus', 22)}</span>`],
-      ['buchungen', 'Buchungen', icon('cal', 24) + badge(req, req === 1 ? 'eine offene Anfrage' : req + ' offene Anfragen')],
+      ['buchungen', 'Buchungen', icon('cal', 24) + badge(req, req === 1 ? 'eine Buchung wartet auf dich' : req + ' Buchungen warten auf dich')],
       ['profil', 'Profil', icon('user', 24)],
     ];
     $nav.innerHTML = items.map(([k, label, ic]) =>
-      `<a href="#${k}${k === 'buchungen' && req ? '-vermieten' : ''}" ${active === k ? 'aria-current="page"' : ''}><span class="nav-ic">${ic}</span><span>${label}</span></a>`).join('');
+      `<a href="#${k}${k === 'buchungen' ? (td.owner || !td.renter ? '-vermieten' : '-mieten') : ''}" ${active === k ? 'aria-current="page"' : ''}><span class="nav-ic">${ic}</span><span>${label}</span></a>`).join('');
   }
 
   let currentRoute = null;

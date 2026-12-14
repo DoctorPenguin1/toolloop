@@ -24,13 +24,16 @@ Bedienung nach dem Muster eines Kleinanzeigen-Marktplatzes (Foto-Raster, Merken,
 | Merken per Herz, Liste "Gemerkt" | überall, Profil › Gemerkt |
 | Nachrichten pro Werkzeug und Person, ungelesen-Zähler | Nachrichten |
 | Inserat mit bis zu 4 Fotos einstellen | Einstellen |
-| Buchungsanfrage mit Zeitraum, belegte Tage gesperrt; Anfrage und Statuswechsel erscheinen auch im Chat | Mieten anfragen |
-| Annehmen, Ablehnen, Rückgabe bestätigen | Buchungen › Ich vermiete |
+| Buchungsanfrage mit Zeitraum; belegte Tage und Puffertage gesperrt; Anfrage und Statuswechsel erscheinen auch im Chat | Mieten anfragen |
+| Buchungsstatus Angefragt → Bestätigt → Übergabe → Läuft → Rückgabe → Abgeschlossen, mit Schrittleiste und Hinweis, wer dran ist | Buchungen |
+| Übergabe (Vermieter) und Rückgabe (Mieter) nur mit Zustandsfoto; die Gegenseite bestätigt; Zustandsprotokoll mit beiden Fotosätzen | Buchungen |
+| "Verspätet", wenn eine laufende Miete über das Enddatum geht; die Tage bleiben bis heute gesperrt | Buchungen |
+| Puffer zwischen zwei Mieten (0 bis 3 Tage, Standard 1) je Werkzeug | Einstellen, eigenes Inserat |
 | Gegenseitige Bewertung nach Abschluss | Buchungen |
 | Profile mit Bewertungsschnitt, Inseraten, Bewertungen | Profil |
 
 Chat ist laut Roadmap eigentlich nach dem MVP geplant, wurde für den Prototyp aber vorgezogen.
-Nicht enthalten: Zahlung, Kaution, Versicherung, Mietvertrag, Übergabeprotokoll, DIY, Logistik.
+Nicht enthalten (laut Roadmap Sprint 3 und später): Schadensmeldung, Verspätungsgebühr, Kaution, Erinnerungen, Streitfall, Zahlung, Versicherung, Mietvertrag, DIY, Logistik. Der Puffer-Standard von 1 Tag ist ein Platzhalter, bis das Team den Wert festlegt.
 
 ## Fotos
 
@@ -42,7 +45,7 @@ Standort: Angezeigt werden nur Stadtteil und eine auf 0,5 km gerundete Entfernun
 
 - `js/seed.js`: Testdaten-Generator mit festem Seed (10 Personen in Stuttgarter Stadtteilen, 24 Werkzeuge, Buchungen, Bewertungen). Alle Daten sind erfunden.
 - `js/store.js`: Datenhaltung im Browser (`localStorage`), Tabellen `users`, `tools`, `bookings`, `reviews`, `messages`, `favorites`, `events`.
-- `events` protokolliert App-Ereignisse (`search`, `tool_viewed`, `favorite_added`, `message_sent`, `booking_requested`, `booking_status_changed`, `review_created`, `tool_created`, …). Das ist die Datenquelle "App-Ereignisse" aus der Architekturskizze.
+- `events` protokolliert App-Ereignisse (`search`, `tool_viewed`, `favorite_added`, `message_sent`, `booking_requested`, `booking_status_changed` mit `from`/`to`, `handover_documented`, `tool_buffer_changed`, `review_created`, `tool_created`, …). Das ist die Datenquelle "App-Ereignisse" aus der Architekturskizze.
 - Profil › Prototyp: Nutzer wechseln (Mieter- und Vermieter-Sicht testen), alles als JSON in die Zwischenablage kopieren, Testdaten zurücksetzen.
 - Routen sind einfache Anker (`#suche`, `#tool-t1`, `#buchen-t1`, `#buchungen-vermieten`, `#profil-u2`, `#nachrichten`, `#chat-t10-u9`, `#gemerkt`), damit sie auch im veröffentlichten claude.ai-Link funktionieren.
 

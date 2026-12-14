@@ -1,0 +1,28 @@
+﻿Name,Sprint (Gruppe),Verantwortliche Rolle,Status,Zeitraum Start,Zeitraum Ende,Notiz
+Projektlaufzeit und Sprintlänge festlegen,Sprint 1 Setup und Basis,Scrum Master,Nicht begonnen,,,"Platzhalter: Laufzeit unbekannt, 2 Wochen nur Vorschlag; Zeitraum: offen (Sprintdaten fehlen)"
+MVP-Umfang bestätigen,Sprint 1 Setup und Basis,Product Owner,Nicht begonnen,,,"Annahme: Profile, Toolprofil, Suche mit Umkreis, Buchungsanfrage, Bewertung; Zeitraum: offen (Sprintdaten fehlen)"
+Rolle der vierten Person klären,Sprint 1 Setup und Basis,Scrum Master,Nicht begonnen,,,Platzhalter: Rolle offen; Zeitraum: offen (Sprintdaten fehlen)
+Definition of Done festlegen,Sprint 1 Setup und Basis,Scrum Master,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Backlog für Sprint 1 und 2 anlegen,Sprint 1 Setup und Basis,Product Owner,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+"Technik festlegen (Datenbank, Pipeline, Orchestrierung)",Sprint 1 Setup und Basis,Engineer,Nicht begonnen,,,Platzhalter: noch nicht entschieden; Zeitraum: offen (Sprintdaten fehlen)
+"Repo-Gerüst anlegen (README, Ordnerstruktur, Issue-Templates)",Sprint 1 Setup und Basis,Engineer,Nicht begonnen,,,"Klickbarer Prototyp lokal committet, Push offen; Zeitraum: offen (Sprintdaten fehlen)"
+Datenmodell entwerfen,Sprint 1 Setup und Basis,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Profile für Mieter und Vermieter,Sprint 1 Setup und Basis,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+"Toolprofile mit Bild, Beschreibung und Zustand",Sprint 1 Setup und Basis,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Sprint Review und Retro,Sprint 1 Setup und Basis,Scrum Master,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Suche nach Produkten und Kategorien mit Umkreis (km),Sprint 2 MVP,Engineer,Nicht begonnen,,,"Standort nur als Radius, nicht exakt; Zeitraum: offen (Sprintdaten fehlen)"
+Buchungsanfrage mit Zeitraum,Sprint 2 MVP,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Bewertungen,Sprint 2 MVP,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+MVP lauffähig: Abnahme,Sprint 2 MVP,Product Owner,Nicht begonnen,,,Ziel: Die App läuft; Zeitraum: offen (Sprintdaten fehlen)
+Sprint Review und Retro,Sprint 2 MVP,Scrum Master,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Testdaten-Generator,Sprint 3 Daten,Engineer,Nicht begonnen,,,Echte Nutzerdaten gibt es nicht; Zeitraum: offen (Sprintdaten fehlen)
+"Pipeline: Daten laden, bereinigen und prüfen",Sprint 3 Daten,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+"Datenbank in drei Schichten (Rohdaten, bereinigt, Auswertung)",Sprint 3 Daten,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Zeitplan und Monitoring der Pipeline,Sprint 3 Daten,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+"Dashboard: Nachfrage je Region, Auslastung je Tool, Datenqualität",Sprint 3 Daten,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Sprint Review und Retro,Sprint 3 Daten,Scrum Master,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Preisempfehlung,Sprint 4 Finale,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Feinschliff,Sprint 4 Finale,Engineer,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Präsentation vorbereiten,Sprint 4 Finale,Product Owner,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)
+Abschlusspräsentation,Sprint 4 Finale,Product Owner,Nicht begonnen,,,Termin: offen; Zeitraum: offen (Sprintdaten fehlen)
+Sprint Review und Retro,Sprint 4 Finale,Scrum Master,Nicht begonnen,,,Zeitraum: offen (Sprintdaten fehlen)

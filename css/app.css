@@ -296,3 +296,24 @@ dialog form { display: flex; flex-direction: column; gap: 16px; }
   @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
   .heart svg { transition: fill .12s; }
 }
+
+/* Buchungsablauf, Puffertag, Zustandsprotokoll */
+.seg.seg-3 { grid-template-columns: repeat(3, 1fr); }
+.inline-select { font: inherit; font-weight: 600; border: 1px solid var(--linie); border-radius: 8px; padding: 4px 8px; background: var(--weiss); color: var(--graphit); }
+.day.buffer { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--sand) 5px 7px); }
+.lg-buffer { font-style: normal; padding: 0 4px; border-radius: 4px; color: #A39D90; background: repeating-linear-gradient(135deg, transparent 0 4px, var(--sand) 4px 6px); }
+.status.bestaetigt, .status.laeuft { background: var(--graphit); color: var(--gelb); }
+.status.uebergabe, .status.rueckgabe { background: var(--gelbhell); color: #6B4E00; }
+.status.verspaetet { background: var(--gelb); color: var(--graphit); }
+.flow { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.flow li { height: 4px; border-radius: 2px; background: var(--linie); }
+.flow li.done { background: var(--stahl); }
+.flow li.now { background: var(--graphit); }
+.flow.is-late li.now { background: var(--gelb); }
+.booking-next { font-size: 14px; color: var(--stahl); margin: 0; }
+.proto { margin-top: 12px; }
+.proto h3 { font-size: 15px; margin: 0 0 6px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.proto-photos { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.proto-photos img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--r); display: block; background: var(--sand); }
+.proto p { font-size: 14px; margin: 6px 0 0; }
+.btn-sm.btn-icon { padding-left: 0; padding-right: 0; width: 44px; justify-content: center; }
