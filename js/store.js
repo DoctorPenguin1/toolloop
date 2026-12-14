@@ -1,6 +1,11 @@
 // Datenhaltung des Prototyps: alles im Browser (localStorage).
 // Tabellen wie im geplanten Datenmodell: users, tools, bookings, reviews, messages, favorites, events.
 // Die events sind die "App-Ereignisse" aus der Architektur und lassen sich als JSON exportieren.
+//
+// Zwei Betriebsarten:
+//  - lokal: ohne Server (z. B. im claude.ai-Link), alles im localStorage
+//  - server: mit backend/ (FastAPI). Der Store hält eine Kopie der Serverdaten, zeigt Änderungen sofort an
+//    und schickt sie an den Server. Der Server prüft die Regeln, speichert und protokolliert die Events.
 (function () {
   'use strict';
   const KEY = 'toolloop.v4';
@@ -18,11 +23,13 @@
   }
 
   function save() {
+    if (remote) return true;
     try { localStorage.setItem(KEY, JSON.stringify(db)); return true; }
     catch (e) { return false; }
   }
 
   function reset() {
+    if (remote) { push('reset', {}); return; }
     db = generate(new Date());
     save();
   }
@@ -30,7 +37,9 @@
   let seq = Date.now();
   const newId = (p) => p + (++seq).toString(36);
 
+  const CLIENT_EVENTS = ['app_opened', 'search', 'tool_viewed', 'user_switched'];
   function log(type, payload) {
+    if (remote) { if (CLIENT_EVENTS.includes(type)) push('log', { type, payload: payload || {} }, true); return; }
     db.events.push({ id: newId('e'), ts: new Date().toISOString(), userId: db.currentUserId, type, payload: payload || {} });
     if (db.events.length > 2000) db.events.splice(0, db.events.length - 2000);
     save();
@@ -79,6 +88,7 @@
     const from = bufferOf(t);
     t.bufferDays = days;
     log('tool_buffer_changed', { toolId, from, to: days });
+    push('setBuffer', { toolId, days });
   }
 
   // Tage, an denen ein Werkzeug nicht verfügbar ist: Map Datum -> 'belegt' | 'puffer'.
@@ -109,10 +119,12 @@
     if (i >= 0) db.favorites.splice(i, 1);
     else db.favorites.push({ userId: db.currentUserId, toolId, ts: new Date().toISOString() });
     log(i >= 0 ? 'favorite_removed' : 'favorite_added', { toolId });
+    if (db.favCounts) db.favCounts[toolId] = Math.max(0, (db.favCounts[toolId] || 0) + (i < 0 ? 1 : -1));
+    push('toggleFav', { toolId });
     return i < 0;
   }
   const favorites = () => db.favorites.filter((f) => f.userId === db.currentUserId).map((f) => tool(f.toolId)).filter(Boolean);
-  const favCount = (toolId) => db.favorites.filter((f) => f.toolId === toolId).length;
+  const favCount = (toolId) => (db.favCounts ? db.favCounts[toolId] || 0 : db.favorites.filter((f) => f.toolId === toolId).length);
 
   // ---- Nachrichten ----
   // Eine Unterhaltung gehört zu einem Werkzeug und einer interessierten Person (nicht Eigentümer*in).
@@ -150,25 +162,33 @@
   }
   const unreadCount = () => conversations().filter((c) => c.unread).length;
   function markRead(toolId, otherId) {
+    if (!isUnread(toolId, otherId)) return;
     db.reads[db.currentUserId] = db.reads[db.currentUserId] || {};
     db.reads[db.currentUserId][convKey(toolId, otherId)] = new Date().toISOString();
     save();
+    push('markRead', { toolId, otherId }, true);
   }
+  let muteMessages = false;
   function sendMessage(toolId, toId, text, kind) {
     const mm = { id: newId('m'), toolId, fromId: db.currentUserId, toId, text, ts: new Date().toISOString(), kind: kind || 'text' };
     db.messages.push(mm);
-    if (kind !== 'system') log('message_sent', { toolId, length: text.length });
+    if (kind !== 'system') { log('message_sent', { toolId, length: text.length }); if (!muteMessages) push('sendMessage', { id: mm.id, toolId, toId, text }); }
     else save();
     return mm;
   }
 
   // ---- Schreiben ----
-  function setCurrentUser(id) { db.currentUserId = id; log('user_switched', { to: id }); }
+  function setCurrentUser(id) {
+    if (remote) { remote.user = id; try { localStorage.setItem(USER_KEY, id); } catch (e) { /* egal */ } }
+    db.currentUserId = id; log('user_switched', { to: id });
+    if (remote) pull(true);
+  }
 
   function addTool(data) {
     const t = Object.assign({ id: newId('t'), ownerId: db.currentUserId, createdAt: iso(new Date()), photos: [] }, data);
     db.tools.push(t);
     log('tool_created', { toolId: t.id, category: t.category, pricePerDay: t.pricePerDay, condition: t.condition, photos: t.photos.length });
+    push('addTool', { id: t.id, title: t.title, category: t.category, condition: t.condition, pricePerDay: t.pricePerDay, description: t.description, photos: t.photos, bufferDays: t.bufferDays });
     return t;
   }
 
@@ -184,8 +204,11 @@
     db.bookings.push(b);
     // Anfrage erscheint auch im Chat
     sendMessage(toolId, t.ownerId, `Mietanfrage: ${fmt(start)} – ${fmt(end)}, ${days} ${days === 1 ? 'Tag' : 'Tage'}, ${b.total} €`, 'system');
+    muteMessages = true; // der Server legt die Nachricht zur Anfrage selbst an
     if (message) sendMessage(toolId, t.ownerId, message);
+    muteMessages = false;
     log('booking_requested', { bookingId: b.id, toolId, days, total: b.total });
+    push('requestBooking', { id: b.id, toolId, start, end, message: message || '' });
     return b;
   }
 
@@ -196,6 +219,7 @@
   };
 
   function setBookingStatus(id, status, extra) {
+    if (remote && !extra) push('setBookingStatus', { id, status });
     const b = booking(id);
     const from = b.status;
     b.status = status;
@@ -211,7 +235,8 @@
     const b = booking(id);
     b[kind === 'uebergabe' ? 'handover' : 'returned'] = { photos, note: note || '', by: db.currentUserId, at: new Date().toISOString() };
     log('handover_documented', { bookingId: id, kind, photos: photos.length });
-    setBookingStatus(id, kind);
+    push('documentHandover', { id, kind, photos, note: note || '' });
+    setBookingStatus(id, kind, { kind });
   }
 
   function addReview(bookingId, stars, text) {
@@ -223,6 +248,7 @@
     };
     db.reviews.push(r);
     log('review_created', { reviewId: r.id, bookingId, role, stars });
+    push('addReview', { id: r.id, bookingId, stars, text });
     return r;
   }
 
@@ -241,10 +267,89 @@
     }, null, 2);
   }
 
+  // ---- Server-Modus ----
+  const USER_KEY = 'toolloop.demoUser';
+  let remote = null; // { user, rev }
+  let queue = Promise.resolve();
+
+  function api(path, opts) {
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, remote && remote.user ? { 'X-Demo-User': remote.user } : {});
+    return fetch(path, Object.assign({ cache: 'no-store' }, opts, { headers }));
+  }
+  const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
+
+  // Aktuellen Stand vom Server holen; true, wenn sich etwas geändert hat
+  async function pull(force) {
+    if (!remote || !remote.user) return false;
+    const res = await api('/api/state' + (!force && remote.rev ? '?since=' + remote.rev : ''));
+    if (res.status === 401) { logout(); emit('store:changed'); return false; }
+    if (!res.ok) return false;
+    const data = await res.json();
+    if (data.unchanged) return false;
+    remote.rev = data.rev;
+    db = data;
+    emit('store:changed');
+    return true;
+  }
+
+  // Änderung an den Server schicken (in Reihenfolge). quiet: Ergebnis nicht neu laden.
+  function push(action, payload, quiet) {
+    if (!remote) return;
+    queue = queue.then(async () => {
+      try {
+        const res = await api('/api/actions/' + action, { method: 'POST', body: JSON.stringify(payload) });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          emit('store:error', err.detail || 'Der Server hat die Änderung abgelehnt.');
+          await pull(true);
+          return;
+        }
+        if (!quiet) await pull(true);
+      } catch (e) {
+        emit('store:error', 'Keine Verbindung zum Server. Die Änderung ist nicht gespeichert.');
+      }
+    });
+  }
+
+  async function users() { const r = await api('/api/users'); return r.ok ? r.json() : []; }
+  async function login(id) {
+    remote.user = id;
+    try { localStorage.setItem(USER_KEY, id); } catch (e) { /* egal */ }
+    await pull(true);
+    log('user_switched', { to: id });
+  }
+  function logout() {
+    if (!remote) return;
+    remote.user = null; remote.rev = null;
+    try { localStorage.removeItem(USER_KEY); } catch (e) { /* egal */ }
+  }
+
+  // Start: Server erreichbar? Dann Servermodus, sonst lokal.
+  async function boot() {
+    try {
+      const h = await fetch('/api/health', { cache: 'no-store' });
+      if (!h.ok || !(h.headers.get('content-type') || '').includes('json')) throw new Error('kein Server');
+      const info = await h.json();
+      if (!info || info.ok !== true || !info.db) throw new Error('kein Toolloop-Server');
+    } catch (e) { return 'local'; }
+    let saved = null;
+    try { saved = localStorage.getItem(USER_KEY); } catch (e) { /* egal */ }
+    remote = { user: saved, rev: null };
+    if (saved && await pull(true)) {
+      setInterval(() => { if (!document.hidden) pull(false); }, 8000);
+      return 'server';
+    }
+    remote.user = null;
+    setInterval(() => { if (!document.hidden && remote.user) pull(false); }, 8000);
+    return 'login';
+  }
+
   load();
+  const ready = boot();
 
   window.Store = {
     get db() { return db; }, save, reset, log,
+    ready, users, login, logout, pull, get mode() { return remote ? (remote.user ? 'server' : 'login') : 'local'; },
     me, user, tool, booking, toolDistance, ratingFor, ratingForTool, search, blockedDays,
     FLOW, isLate, bufferOf, setBuffer, documentHandover,
     isFav, toggleFav, favorites, favCount,

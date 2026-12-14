@@ -1,16 +1,31 @@
-# Toolloop – MVP-Prototyp
+# Toolloop – Web-App (MVP)
 
-"Besorg's Dir beim Nachbarn." Klickbarer Prototyp der Mietplattform für Werkzeuge (Data-Engineering-Projekt, DHBW Stuttgart).
+"Besorg's Dir beim Nachbarn." Mietplattform für Werkzeuge (Data-Engineering-Projekt, DHBW Stuttgart).
 
 ## Starten
 
-Reines HTML, CSS und JavaScript, ohne Build-Schritt und ohne Abhängigkeiten. Wegen der Skript-Dateien braucht es einen lokalen Webserver:
+### Als Web-App mit Server (empfohlen)
+
+Python 3.9 oder neuer genügt. Das Skript legt beim ersten Start eine Python-Umgebung an und installiert FastAPI, Uvicorn, SQLAlchemy und den PostgreSQL-Treiber:
+
+```bash
+./start.sh
+```
+
+Danach http://localhost:8000 öffnen und eine Testperson wählen (Demo-Login ohne Passwort). Öffnet ihr ein zweites Fenster mit einer anderen Person (z. B. über http://127.0.0.1:8000, das hat eine eigene Anmeldung), seht ihr Anfragen, Statuswechsel und Nachrichten der anderen Seite nach wenigen Sekunden.
+
+- Daten liegen lokal in `data/toolloop.db` (SQLite). Hochgeladene Fotos in `data/uploads/`. Beides ist nicht im Repo.
+- Online mit PostgreSQL: Umgebungsvariable `DATABASE_URL` setzen, z. B. `postgresql://…`. Zugangsdaten nur als Umgebungsvariable, nie ins Repo. Ein Hosting-Anbieter ist noch nicht festgelegt.
+- Für eine öffentliche Demo `ALLOW_RESET=0` und `ALLOW_EXPORT=0` setzen, damit niemand die Daten zurücksetzt oder alle Nachrichten exportiert.
+- API-Dokumentation: http://localhost:8000/api/docs
+
+### Ohne Server
+
+Das Frontend läuft weiter auch allein (z. B. im claude.ai-Link). Findet es keinen Server, speichert es im Browser:
 
 ```bash
 ruby -run -e httpd . -p 8123
 ```
-
-Danach http://localhost:8123 öffnen. Jeder andere statische Server (z. B. `python3 -m http.server`) funktioniert auch.
 
 ## Umfang
 
@@ -49,15 +64,36 @@ Standort: Angezeigt werden nur Stadtteil und eine auf 0,5 km gerundete Entfernun
 - Profil › Prototyp: Nutzer wechseln (Mieter- und Vermieter-Sicht testen), alles als JSON in die Zwischenablage kopieren, Testdaten zurücksetzen.
 - Routen sind einfache Anker (`#suche`, `#tool-t1`, `#buchen-t1`, `#buchungen-vermieten`, `#profil-u2`, `#nachrichten`, `#chat-t10-u9`, `#gemerkt`), damit sie auch im veröffentlichten claude.ai-Link funktionieren.
 
-Der JSON-Export kann in Sprint 3 als Rohdaten-Schicht für Pipeline und Dashboard dienen.
+Mit Server liefert `GET /api/export` alle Tabellen inklusive `events` als JSON. Das ist die Rohdaten-Schicht für Pipeline und Dashboard in Sprint 3; alternativ liest die Pipeline direkt aus der Datenbank.
+
+## Architektur
+
+```
+Browser (index.html, js/app.js)
+   │  js/store.js: hält eine Kopie der Daten, zeigt Änderungen sofort an,
+   │  schickt sie an den Server und fragt alle 8 s nach Neuem
+   ▼
+FastAPI (backend/main.py)  ── prüft Regeln: Zeitraum frei inkl. Puffer, wer welchen Schritt darf,
+   │                           Pflichtfoto bei Übergabe/Rückgabe, Bewertung erst nach Abschluss
+   ▼
+Datenbank (SQLAlchemy)     ── SQLite lokal, PostgreSQL online; Tabelle events = App-Ereignisse
+```
+
+Der Server gibt fremde Daten nur so weit heraus, wie die App sie braucht: Wohnlagen anderer nur auf 0,5 km gerundet, fremde Buchungen nur mit Datum und Status, Nachrichten nur die eigenen.
 
 ## Dateien
 
 ```
-index.html      Einstieg
-css/app.css     Gestaltung (Markenfarben, Space Grotesk, Inter)
-js/seed.js      Testdaten-Generator
-js/store.js     Datenmodell und Speicher
-js/app.js       Screens und Routing
-CLAUDE.md       Projektkontext für Claude Code
+index.html          Einstieg
+css/app.css         Gestaltung (Markenfarben, Space Grotesk, Inter)
+js/seed.js          Testdaten-Generator (Offline-Version)
+js/store.js         Datenhaltung: lokal oder über den Server
+js/app.js           Screens und Routing
+backend/main.py     API, Geschäftsregeln, Auslieferung des Frontends
+backend/models.py   Datenmodell (Tabellen)
+backend/seed.py     Testdaten-Generator (gleicher Seed wie js/seed.js)
+backend/db.py       Datenbankverbindung (SQLite oder PostgreSQL)
+start.sh            Startskript
+planung/            Projektplan als Import für monday.com
+CLAUDE.md           Projektkontext für Claude Code
 ```

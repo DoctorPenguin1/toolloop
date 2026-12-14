@@ -846,13 +846,14 @@
         ${own ? `
         <section class="demo-box">
           <h2>Prototyp</h2>
-          <p class="hint">Alle Personen, Inserate, Nachrichten, Buchungen und Bewertungen sind Testdaten aus dem Generator. Gespeichert wird nur in diesem Browser.</p>
+          <p class="hint">Alle Personen, Inserate, Nachrichten, Buchungen und Bewertungen sind Testdaten aus dem Generator. ${S.mode === 'server' ? 'Gespeichert wird auf dem Server, alle sehen denselben Stand.' : 'Gespeichert wird nur in diesem Browser.'}</p>
           <div class="field"><label for="who">Ansehen als</label>
             <select id="who">${S.db.users.map((x) => `<option value="${x.id}" ${x.id === meId ? 'selected' : ''}>${esc(x.name)} · ${esc(x.district)}</option>`).join('')}</select></div>
-          <p class="hint">Bisher ${S.db.events.length} App-Ereignisse aufgezeichnet (Suche, Aufrufe, Merken, Nachrichten, Anfragen, Bewertungen).</p>
+          <p class="hint">${S.mode === 'server' ? 'Der Server zeichnet alle App-Ereignisse auf (Suche, Aufrufe, Merken, Nachrichten, Anfragen, Statuswechsel, Bewertungen).' : `Bisher ${S.db.events.length} App-Ereignisse aufgezeichnet (Suche, Aufrufe, Merken, Nachrichten, Anfragen, Bewertungen).`}</p>
           <div class="booking-actions">
-            <button class="btn btn-dark btn-sm" id="exp">Daten als JSON kopieren</button>
+            ${S.mode === 'server' ? '<a class="btn btn-dark btn-sm" href="/api/export" target="_blank" rel="noopener">Gesamtexport (JSON)</a>' : '<button class="btn btn-dark btn-sm" id="exp">Daten als JSON kopieren</button>'}
             <button class="btn btn-ghost btn-sm" id="rst">Testdaten zurücksetzen</button>
+            ${S.mode === 'server' ? '<button class="btn btn-ghost btn-sm" id="out">Abmelden</button>' : ''}
           </div>
         </section>` : ''}
       </div>`;
@@ -865,7 +866,10 @@
       toast('Du siehst die App jetzt als ' + S.me().name);
       render();
     };
-    document.getElementById('exp').onclick = async () => {
+    const $out = document.getElementById('out');
+    if ($out) $out.onclick = () => { S.logout(); go('#login'); };
+    const $exp = document.getElementById('exp');
+    if ($exp) $exp.onclick = async () => {
       const json = S.exportJSON();
       try {
         await navigator.clipboard.writeText(json);
@@ -878,7 +882,7 @@
       const dlg = document.getElementById('dlg');
       dlg.innerHTML = `<form method="dialog">
         <h2>Testdaten zurücksetzen?</h2>
-        <p>Deine Anfragen, Inserate, Nachrichten und Bewertungen in diesem Browser gehen verloren. Die Ausgangsdaten werden neu erzeugt.</p>
+        <p>${S.mode === 'server' ? 'Alle Änderungen auf dem Server gehen verloren, auch die der anderen. Die Ausgangsdaten werden neu erzeugt.' : 'Deine Anfragen, Inserate, Nachrichten und Bewertungen in diesem Browser gehen verloren. Die Ausgangsdaten werden neu erzeugt.'}</p>
         <div class="row-btns"><button class="btn btn-ghost" value="cancel">Abbrechen</button><button class="btn btn-dark" style="flex:1" value="ok" id="rstok">Zurücksetzen</button></div>
       </form>`;
       document.getElementById('rstok').onclick = () => {
@@ -888,6 +892,22 @@
       };
       dlg.showModal();
     };
+  }
+
+  // ---------- Demo-Login (nur mit Server) ----------
+  async function screenLogin() {
+    $app.innerHTML = `<div class="screen login">
+      <div class="login-head"><span class="brand-word">Tool<span>loop</span></span>
+        <h1>Als wer möchtest du die Demo testen?</h1>
+        <p class="hint">Alle Personen sind Testdaten. Du brauchst kein Passwort. Öffne die App in einem zweiten Fenster als andere Person, dann siehst du Anfragen und Nachrichten von beiden Seiten.</p></div>
+      <ul class="login-list" id="ll"><li class="hint">Lade Testpersonen …</li></ul></div>`;
+    const list = await S.users();
+    document.getElementById('ll').innerHTML = list.map((u) => `<li><button class="login-btn" data-id="${esc(u.id)}">
+      <span class="avatar">${initials(u.name)}</span><span><b>${esc(u.name)}</b><span class="meta">${esc(u.district)}</span></span>${icon('next', 18)}</button></li>`).join('')
+      || '<li class="hint">Der Server liefert keine Testpersonen.</li>';
+    document.querySelectorAll('.login-btn').forEach((b) => {
+      b.onclick = async () => { b.disabled = true; await S.login(b.dataset.id); go('#suche'); toast('Angemeldet als ' + S.me().name); };
+    });
   }
 
   function notFound() {
@@ -911,12 +931,15 @@
 
   let currentRoute = null;
   function render() {
-    const [route, a, b] = (location.hash.replace(/^#/, '') || 'suche').split('-');
+    let [route, a, b] = (location.hash.replace(/^#/, '') || 'suche').split('-');
+    if (S.mode === 'login') route = 'login';
+    else if (route === 'login') route = 'suche';
     currentRoute = route;
     const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil' }[route] || route;
     document.body.dataset.route = route;
     renderNav(navKey);
     switch (route) {
+      case 'login': screenLogin(); break;
       case 'suche': screenSearch(); break;
       case 'tool': screenTool(a); break;
       case 'buchen': screenBook(a); break;
@@ -937,6 +960,25 @@
     if (r !== lastRoute && r !== 'chat') window.scrollTo(0, 0);
     lastRoute = r;
   });
-  S.log('app_opened', {});
-  render();
+  // Neue Daten vom Server (andere haben etwas geändert): neu zeichnen, ohne Eingaben zu verlieren
+  window.addEventListener('store:changed', () => {
+    if (document.getElementById('dlg').open) return;
+    if (['einstellen', 'buchen'].includes(currentRoute)) { renderNav(currentRoute === 'buchen' ? 'suche' : currentRoute); return; }
+    const el = document.activeElement;
+    const keep = el && el.id && 'value' in el ? { id: el.id, value: el.value, pos: el.selectionStart } : null;
+    const y = window.scrollY;
+    render();
+    if (currentRoute !== 'chat') window.scrollTo(0, y);
+    if (keep) {
+      const again = document.getElementById(keep.id);
+      if (again) { again.value = keep.value; again.focus(); try { again.setSelectionRange(keep.pos, keep.pos); } catch (e) { /* kein Textfeld */ } }
+    }
+  });
+  window.addEventListener('store:error', (e) => toast(e.detail));
+
+  S.ready.then(() => {
+    if (S.mode !== 'login') S.log('app_opened', { mode: S.mode });
+    render();
+  });
 })();
+

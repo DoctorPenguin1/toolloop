@@ -1,0 +1,103 @@
+"""Datenmodell der App (Rohdaten-Schicht für die spätere Pipeline).
+
+Spaltennamen in snake_case; die API liefert sie in camelCase an das Frontend.
+Datumswerte ohne Uhrzeit sind ISO-Strings (YYYY-MM-DD), Zeitpunkte ISO mit Z (UTC).
+"""
+from typing import Optional
+
+from sqlalchemy import JSON, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from .db import Base
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    district: Mapped[str] = mapped_column(String(80))
+    # Wohnlage in km relativ zur Stuttgarter Mitte; wird nach außen nur gerundet herausgegeben
+    x: Mapped[float]
+    y: Mapped[float]
+    member_since: Mapped[str] = mapped_column(String(10))
+
+
+class Tool(Base):
+    __tablename__ = "tools"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(80))
+    category: Mapped[str] = mapped_column(String(40), index=True)
+    condition: Mapped[str] = mapped_column(String(20))
+    price_per_day: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(Text, default="")
+    photos: Mapped[list] = mapped_column(JSON, default=list)  # URLs
+    buffer_days: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[str] = mapped_column(String(10))
+
+
+class Booking(Base):
+    __tablename__ = "bookings"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tool_id: Mapped[str] = mapped_column(ForeignKey("tools.id"), index=True)
+    renter_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    start: Mapped[str] = mapped_column(String(10))
+    end: Mapped[str] = mapped_column(String(10))
+    days: Mapped[int] = mapped_column(Integer)
+    total: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = mapped_column(String(10))
+    handover: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # {photos, note, by, at}
+    returned: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    history: Mapped[list] = mapped_column(JSON, default=list)  # [{status, at, by}]
+
+
+class Review(Base):
+    __tablename__ = "reviews"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    booking_id: Mapped[str] = mapped_column(ForeignKey("bookings.id"), index=True)
+    from_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    to_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    tool_id: Mapped[str] = mapped_column(ForeignKey("tools.id"), index=True)
+    role: Mapped[str] = mapped_column(String(10))  # mieter | vermieter
+    stars: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = mapped_column(String(10))
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tool_id: Mapped[str] = mapped_column(ForeignKey("tools.id"), index=True)
+    from_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    to_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    ts: Mapped[str] = mapped_column(String(30))
+    kind: Mapped[str] = mapped_column(String(10), default="text")  # text | system
+
+
+class Favorite(Base):
+    __tablename__ = "favorites"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    tool_id: Mapped[str] = mapped_column(ForeignKey("tools.id"), primary_key=True)
+    ts: Mapped[str] = mapped_column(String(30))
+
+
+class Read(Base):
+    """Bis wann eine Person eine Unterhaltung gelesen hat."""
+    __tablename__ = "reads"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    conv_key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    ts: Mapped[str] = mapped_column(String(30))
+
+
+class Event(Base):
+    """App-Ereignisse: Datenquelle für Pipeline und Dashboard (Sprint 3)."""
+    __tablename__ = "events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[str] = mapped_column(String(30), index=True)
+    user_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    type: Mapped[str] = mapped_column(String(40), index=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)

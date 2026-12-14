@@ -6,6 +6,12 @@
       "runtimeExecutable": "ruby",
       "runtimeArgs": ["-run", "-e", "httpd", ".", "-p", "8123"],
       "port": 8123
+    },
+    {
+      "name": "toolloop-server",
+      "runtimeExecutable": ".venv/bin/uvicorn",
+      "runtimeArgs": ["backend.main:app", "--reload", "--port", "8000"],
+      "port": 8000
     }
   ]
 }

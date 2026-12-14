@@ -317,3 +317,16 @@ dialog form { display: flex; flex-direction: column; gap: 16px; }
 .proto-photos img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--r); display: block; background: var(--sand); }
 .proto p { font-size: 14px; margin: 6px 0 0; }
 .btn-sm.btn-icon { padding-left: 0; padding-right: 0; width: 44px; justify-content: center; }
+
+/* Demo-Login (Servermodus) */
+body[data-route="login"] .nav { display: none; }
+.login { padding-top: 32px; }
+.login-head { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+.login-head .brand-word { font-family: var(--head); font-weight: 700; font-size: 22px; }
+.login-head h1 { font-size: 26px; line-height: 1.15; margin: 0; }
+.login-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.login-btn { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border: 0; border-radius: var(--r-lg); background: var(--weiss); text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.login-btn > span:nth-child(2) { flex: 1; display: flex; flex-direction: column; }
+.login-btn:hover { background: var(--gelbhell); }
+.login-btn:focus-visible { outline: 3px solid var(--messing); outline-offset: 2px; }
+.login-btn .avatar { width: 40px; height: 40px; font-size: 14px; }
