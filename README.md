@@ -60,9 +60,20 @@ Standort: Angezeigt werden nur Stadtteil und eine auf 0,5 km gerundete Entfernun
 
 - `js/seed.js`: Testdaten-Generator mit festem Seed (10 Personen in Stuttgarter Stadtteilen, 24 Werkzeuge, Buchungen, Bewertungen). Alle Daten sind erfunden.
 - `js/store.js`: Datenhaltung im Browser (`localStorage`), Tabellen `users`, `tools`, `bookings`, `reviews`, `messages`, `favorites`, `events`.
-- `events` protokolliert App-Ereignisse (`search`, `tool_viewed`, `favorite_added`, `message_sent`, `booking_requested`, `booking_status_changed` mit `from`/`to`, `handover_documented`, `tool_buffer_changed`, `review_created`, `tool_created`, …). Das ist die Datenquelle "App-Ereignisse" aus der Architekturskizze.
+- `events` protokolliert App-Ereignisse (`search`, `tool_viewed`, `favorite_added`, `message_sent`, `booking_requested`, `booking_status_changed` mit `from`/`to`, `handover_documented`, `booking_extended`, `damage_reported`, `tool_unlocked`, `tool_buffer_changed`, `review_created`, `tool_created`, …). Das ist die Datenquelle "App-Ereignisse" aus der Architekturskizze.
 - Profil › Prototyp: Nutzer wechseln (Mieter- und Vermieter-Sicht testen), alles als JSON in die Zwischenablage kopieren, Testdaten zurücksetzen.
 - Routen sind einfache Anker (`#suche`, `#tool-t1`, `#buchen-t1`, `#buchungen-vermieten`, `#profil-u2`, `#nachrichten`, `#chat-t10-u9`, `#gemerkt`), damit sie auch im veröffentlichten claude.ai-Link funktionieren.
+
+### Schaden und Verspätung
+
+- **Verspätet:** Ist das Mietende vorbei und die Rückgabe fehlt, zeigt die Buchung „Verspätet“ und die bisherige Verspätungsgebühr (1,5 × Tagespreis je Tag, nur Anzeige). Das Werkzeug bleibt bis heute gesperrt.
+- **Verlängern:** Der Mieter verlängert während der Miete um bis zu 14 Tage, aber nur bis zur nächsten Miete inklusive Puffertag. Überfällige Tage werden dann zum normalen Tagespreis berechnet.
+- **Defekt melden (Mieter):** Mit Foto und Beschreibung während der Miete. Erkennt der Vermieter ihn an, gehen die nicht genutzten Tage zurück (nur Anzeige). Widerspricht er, wird es ein Streitfall.
+- **Schaden melden (Vermieter):** Bei der Rückgabe statt „Rückgabe bestätigen“, mit Foto und Betrag. Die Kaution soll ihn decken (Zahlung folgt). Der Mieter kann widersprechen.
+- **Sperre:** Nach jeder Meldung ist das Werkzeug gesperrt und aus der Suche verschwunden. Folgemieter werden kostenlos storniert, informiert und bekommen „Ähnliche in der Nähe“. Der Vermieter gibt es nach der Reparatur wieder frei.
+- **Streitfall:** Wird markiert; die Prüfung durch einen Admin ist noch nicht gebaut.
+
+Faktor 1,5 und 14 Tage sind Platzhalter aus CLAUDE.md und stehen als Konstanten in `backend/main.py` und `js/store.js`.
 
 Mit Server liefert `GET /api/export` alle Tabellen inklusive `events` als JSON. Das ist die Rohdaten-Schicht für Pipeline und Dashboard in Sprint 3; alternativ liest die Pipeline direkt aus der Datenbank.
 

@@ -5,7 +5,7 @@ Datumswerte ohne Uhrzeit sind ISO-Strings (YYYY-MM-DD), Zeitpunkte ISO mit Z (UT
 """
 from typing import Optional
 
-from sqlalchemy import JSON, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, JSON, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -33,6 +33,7 @@ class Tool(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     photos: Mapped[list] = mapped_column(JSON, default=list)  # URLs
     buffer_days: Mapped[int] = mapped_column(Integer, default=1)
+    locked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)  # gesperrt nach Schadensmeldung
     created_at: Mapped[str] = mapped_column(String(10))
 
 
@@ -52,6 +53,7 @@ class Booking(Base):
     handover: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # {photos, note, by, at}
     returned: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     history: Mapped[list] = mapped_column(JSON, default=list)  # [{status, at, by}]
+    damage: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # {by, role, photos, note, amount, refund, at}
 
 
 class Review(Base):

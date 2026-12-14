@@ -25,7 +25,7 @@ from typing import Optional
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, inspect, text
 from sqlalchemy.orm import Session
 
 from . import seed as seedmod
@@ -43,7 +43,12 @@ STATUS_TEXT = {
     "bestaetigt": "Anfrage bestätigt", "abgelehnt": "Anfrage abgelehnt", "storniert": "Anfrage zurückgezogen",
     "uebergabe": "Übergabe dokumentiert, bitte bestätigen", "laeuft": "Übergabe bestätigt, Miete läuft",
     "rueckgabe": "Rückgabe dokumentiert, bitte bestätigen", "abgeschlossen": "Rückgabe bestätigt, Miete abgeschlossen",
+    "schaden": "Schaden gemeldet, Werkzeug gesperrt", "streitfall": "Streitfall eröffnet, Toolloop prüft Fotos und Chat",
+    "schaden>abgeschlossen": "Schadensfall abgeschlossen",
 }
+# Platzhalter laut CLAUDE.md, vom Team noch festzulegen
+LATE_FEE_FACTOR = 1.5
+MAX_EXTENSION_DAYS = 14
 ID_RE = re.compile(r"^[a-z][a-z0-9]{2,40}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -179,8 +184,9 @@ def set_status(db: Session, b: Booking, me: User, status: str, extra: Optional[d
     before = b.status
     b.status = status
     b.history = list(b.history or []) + [{"status": status, "at": now_iso(), "by": me.id}]
-    if status in STATUS_TEXT:
-        system_message(db, b, me.id, STATUS_TEXT[status])
+    text_ = STATUS_TEXT.get(f"{before}>{status}") or STATUS_TEXT.get(status)
+    if text_:
+        system_message(db, b, me.id, text_)
     payload = {"bookingId": b.id, "from": before, "to": status, "late": before == "laeuft" and b.end < today_iso()}
     payload.update(extra or {})
     log(db, me.id, "booking_status_changed", payload)
@@ -195,11 +201,11 @@ def camel(row, fields):
 USER_F = [("id", "id"), ("name", "name"), ("district", "district"), ("memberSince", "member_since")]
 TOOL_F = [("id", "id"), ("ownerId", "owner_id"), ("title", "title"), ("category", "category"),
           ("condition", "condition"), ("pricePerDay", "price_per_day"), ("description", "description"),
-          ("photos", "photos"), ("bufferDays", "buffer_days"), ("createdAt", "created_at")]
+          ("photos", "photos"), ("bufferDays", "buffer_days"), ("createdAt", "created_at"), ("locked", "locked")]
 BOOKING_F = [("id", "id"), ("toolId", "tool_id"), ("renterId", "renter_id"), ("ownerId", "owner_id"),
              ("start", "start"), ("end", "end"), ("days", "days"), ("total", "total"), ("status", "status"),
              ("message", "message"), ("createdAt", "created_at"), ("handover", "handover"),
-             ("returned", "returned"), ("history", "history")]
+             ("returned", "returned"), ("history", "history"), ("damage", "damage")]
 REVIEW_F = [("id", "id"), ("bookingId", "booking_id"), ("fromId", "from_id"), ("toId", "to_id"),
             ("toolId", "tool_id"), ("role", "role"), ("stars", "stars"), ("text", "text"), ("createdAt", "created_at")]
 MESSAGE_F = [("id", "id"), ("toolId", "tool_id"), ("fromId", "from_id"), ("toId", "to_id"),
@@ -271,9 +277,23 @@ def load_seed(db: Session):
     bump()
 
 
+def add_missing_columns():
+    """Neue Spalten in einer bestehenden Datenbank ergänzen (einfacher Ersatz für Migrationen)."""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name not in have:
+                    conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {col.type.compile(engine.dialect)}'))
+
+
 @app.on_event("startup")
 def startup():
     Base.metadata.create_all(engine)
+    add_missing_columns()
     with SessionLocal() as db:
         if not db.scalar(select(func.count()).select_from(User)):
             load_seed(db)
@@ -432,6 +452,8 @@ def a_request_booking(db, me, body):
     start, end = body.get("start") or "", body.get("end") or ""
     if t.owner_id == me.id:
         fail("Das eigene Werkzeug kann man nicht mieten.")
+    if t.locked:
+        fail("Das Werkzeug ist nach einer Schadensmeldung gesperrt.", 409)
     if not (DATE_RE.match(start) and DATE_RE.match(end)) or end < start:
         fail("Ungültiger Zeitraum.")
     if start < today_iso():
@@ -462,6 +484,7 @@ TRANSITIONS = {
     ("angefragt", "bestaetigt"): "owner", ("angefragt", "abgelehnt"): "owner",
     ("angefragt", "storniert"): "renter",
     ("uebergabe", "laeuft"): "renter", ("rueckgabe", "abgeschlossen"): "owner",
+    ("schaden", "abgeschlossen"): "owner", ("schaden", "streitfall"): "any",
 }
 
 
@@ -471,10 +494,14 @@ def a_set_booking_status(db, me, body):
     who = TRANSITIONS.get((b.status, status))
     if not who:
         fail(f"Dieser Schritt passt nicht zum Status „{b.status}“. Bitte neu laden.", 409)
+    if me.id not in (b.owner_id, b.renter_id):
+        fail("Nur Beteiligte.", 403)
     if (who == "owner" and me.id != b.owner_id) or (who == "renter" and me.id != b.renter_id):
         fail("Diesen Schritt macht die andere Seite.", 403)
     if status == "bestaetigt":
         t = db.get(Tool, b.tool_id)
+        if t.locked:
+            fail("Das Werkzeug ist gesperrt. Gib es erst wieder frei.", 409)
         if not range_free(blocked_days(db, t, exclude_booking=b.id), b.start, b.end):
             fail("Der Zeitraum ist inzwischen vergeben. Bitte die Anfrage ablehnen.", 409)
     set_status(db, b, me, status)
@@ -501,6 +528,89 @@ def a_document_handover(db, me, body):
         b.returned = record
     log(db, me.id, "handover_documented", {"bookingId": b.id, "kind": kind, "photos": len(photos)})
     set_status(db, b, me, kind)
+
+
+def refund_for(b: Booking, price: int) -> int:
+    """Anteilige Erstattung bei Defekt ohne eigenes Verschulden: nicht genutzte Tage."""
+    used = (date.fromisoformat(today_iso()) - date.fromisoformat(b.start)).days + 1
+    return max(0, b.days - max(used, 0)) * price
+
+
+def a_report_damage(db, me, body):
+    """Mieter meldet Defekt während der Miete, Vermieter meldet Schaden bei der Rückgabe."""
+    b = _booking(db, body.get("id"))
+    t = db.get(Tool, b.tool_id)
+    if me.id == b.renter_id and b.status in ("uebergabe", "laeuft"):
+        role = "mieter"
+    elif me.id == b.owner_id and b.status == "rueckgabe":
+        role = "vermieter"
+    else:
+        fail("Schäden meldet der Mieter während der Miete oder der Vermieter bei der Rückgabe.", 409)
+    note = (body.get("note") or "").strip()[:500]
+    if len(note) < 5:
+        fail("Beschreib kurz, was kaputt ist.")
+    photos = save_photos(body.get("photos") or [])
+    if not photos:
+        fail("Bitte mindestens ein Foto vom Schaden.")
+    amount = None
+    if role == "vermieter":
+        amount = body.get("amount")
+        if not isinstance(amount, int) or not 1 <= amount <= 5000:
+            fail("Bitte den Schaden in Euro beziffern (1 bis 5000).")
+    refund = refund_for(b, t.price_per_day) if role == "mieter" else 0
+    b.damage = {"by": me.id, "role": role, "photos": photos, "note": note, "amount": amount, "refund": refund, "at": now_iso()}
+    t.locked = True
+    # Folgemieter kostenlos stornieren und informieren
+    follow = db.scalars(select(Booking).where(Booking.tool_id == t.id, Booking.id != b.id,
+                                              Booking.status.in_(["angefragt", "bestaetigt"]))).all()
+    for f in follow:
+        f.status = "storniert"
+        f.history = list(f.history or []) + [{"status": "storniert", "at": now_iso(), "by": t.owner_id, "reason": "werkzeug_gesperrt"}]
+        db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=t.owner_id, to_id=f.renter_id,
+                       text=f"Werkzeug nach Schaden gesperrt, deine Miete wurde kostenlos storniert: {fmt(f.start)} – {fmt(f.end)}",
+                       ts=now_iso(), kind="system"))
+    log(db, me.id, "damage_reported", {"bookingId": b.id, "toolId": t.id, "category": t.category, "role": role,
+                                       "amount": amount, "refund": refund, "photos": len(photos),
+                                       "cancelledFollowUps": [f.id for f in follow]})
+    set_status(db, b, me, "schaden")
+
+
+def a_unlock_tool(db, me, body):
+    t = _tool(db, body.get("toolId"))
+    if t.owner_id != me.id:
+        fail("Nur der Vermieter kann das Werkzeug freigeben.", 403)
+    if not t.locked:
+        return
+    t.locked = False
+    log(db, me.id, "tool_unlocked", {"toolId": t.id})
+
+
+def a_extend_booking(db, me, body):
+    """Verlängern nur, wenn bis zum neuen Ende (plus Puffer) keine andere Miete im Weg ist."""
+    b = _booking(db, body.get("id"))
+    if me.id != b.renter_id or b.status not in ("uebergabe", "laeuft"):
+        fail("Verlängern kann nur die Mieterin oder der Mieter während der Miete.", 409)
+    new_end = body.get("end") or ""
+    if not DATE_RE.match(new_end) or new_end <= b.end:
+        fail("Das neue Ende muss nach dem bisherigen liegen.")
+    if new_end < today_iso():
+        fail("Das neue Ende liegt in der Vergangenheit.")
+    added = (date.fromisoformat(new_end) - date.fromisoformat(b.end)).days
+    if added > MAX_EXTENSION_DAYS:
+        fail(f"Höchstens {MAX_EXTENSION_DAYS} Tage auf einmal verlängern.")
+    t = db.get(Tool, b.tool_id)
+    first = (date.fromisoformat(b.end) + timedelta(days=1)).isoformat()
+    if not range_free(blocked_days(db, t, exclude_booking=b.id), first, new_end):
+        fail("Danach ist das Werkzeug schon vergeben. Verlängern geht nur bis zur nächsten Miete.", 409)
+    was_late, old_end = is_late(b), b.end
+    b.end = new_end
+    b.days += added
+    b.total = b.days * t.price_per_day
+    b.history = list(b.history or []) + [{"status": b.status, "at": now_iso(), "by": me.id, "extendedFrom": old_end, "extendedTo": new_end}]
+    db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=me.id, to_id=b.owner_id,
+                   text=f"Miete verlängert bis {fmt(new_end)}, jetzt {b.days} Tage, {b.total} €", ts=now_iso(), kind="system"))
+    log(db, me.id, "booking_extended", {"bookingId": b.id, "toolId": t.id, "from": old_end, "to": new_end,
+                                        "addedDays": added, "total": b.total, "wasLate": was_late})
 
 
 def a_add_review(db, me, body):
@@ -540,6 +650,7 @@ ACTIONS = {
     "toggleFav": a_toggle_fav, "sendMessage": a_send_message, "markRead": a_mark_read, "addTool": a_add_tool,
     "setBuffer": a_set_buffer, "requestBooking": a_request_booking, "setBookingStatus": a_set_booking_status,
     "documentHandover": a_document_handover, "addReview": a_add_review, "log": a_log, "reset": a_reset,
+    "reportDamage": a_report_damage, "unlockTool": a_unlock_tool, "extendBooking": a_extend_booking,
 }
 
 

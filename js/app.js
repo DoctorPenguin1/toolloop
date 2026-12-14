@@ -312,9 +312,10 @@
             ? `<select id="buf" class="inline-select">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${n === S.bufferOf(t) ? 'selected' : ''}>${bufferText(n)}</option>`).join('')}</select>`
             : bufferText(S.bufferOf(t))}</dd></div>
         </dl>
+        ${t.locked ? `<p class="locked-note"><b>Gesperrt nach Schadensmeldung.</b> ${own ? 'Gib es wieder frei, sobald es repariert ist.' : 'Gerade nicht mietbar.'}</p>` : ''}
         <div class="actionbar">
-          ${own ? '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>'
-            : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a><a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}
+          ${own ? (t.locked ? '<button class="btn btn-primary btn-block" id="unlock">Wieder freigeben</button>' : '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>')
+            : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a>${t.locked ? '<button class="btn btn-primary" style="flex:1" disabled>Gesperrt</button>' : `<a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}`}
         </div>
         <a class="seller" href="#profil-${o.id}">
           <div class="avatar">${initials(o.name)}</div>
@@ -325,6 +326,8 @@
       </aside></div>`;
 
     document.getElementById('back').onclick = back('#suche');
+    const $unlock = document.getElementById('unlock');
+    if ($unlock) $unlock.onclick = () => { S.unlockTool(t.id); toast('Werkzeug ist wieder mietbar'); render(); };
     const $buf = document.getElementById('buf');
     if ($buf) $buf.onchange = () => { S.setBuffer(t.id, +$buf.value); toast('Puffer: ' + bufferText(+$buf.value)); };
     const gal = document.getElementById('gal');
@@ -357,7 +360,7 @@
   function screenBook(id) {
     const t = S.tool(id);
     if (!t) return notFound();
-    if (t.ownerId === S.me().id) return go('#tool-' + id);
+    if (t.ownerId === S.me().id || t.locked) return go('#tool-' + id);
     const o = S.user(t.ownerId);
     const blocked = S.blockedDays(t.id);
     const todayISO = iso(new Date());
@@ -656,7 +659,11 @@
         if (act === 'review') return openReview(id);
         if (act === 'doc-uebergabe' || act === 'doc-rueckgabe') return openHandover(id, act.slice(4));
         if (act === 'protokoll') return openProtocol(id);
-        const msgs = { bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', laeuft: 'Übergabe bestätigt. Die Miete läuft.', abgeschlossen: 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.' };
+        if (act === 'extend') return openExtend(id);
+        if (act === 'damage') return openDamage(id);
+        if (act === 'similar') { searchState.category = S.tool(S.booking(id).toolId).category; searchState.query = ''; return go('#suche'); }
+        const wasDamage = S.booking(id).status === 'schaden';
+        const msgs = { bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', laeuft: 'Übergabe bestätigt. Die Miete läuft.', abgeschlossen: wasDamage ? 'Schadensfall abgeschlossen' : 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.', streitfall: 'Streitfall eröffnet. Toolloop prüft Fotos und Chat.' };
         S.setBookingStatus(id, act);
         toast(msgs[act]);
         render();
@@ -667,7 +674,7 @@
   // Buchungen, bei denen ich gerade dran bin (für das Badge in der Navigation)
   function todos() {
     const meId = S.me().id;
-    const owner = S.db.bookings.filter((b) => b.ownerId === meId && ['angefragt', 'rueckgabe'].includes(b.status)).length;
+    const owner = S.db.bookings.filter((b) => b.ownerId === meId && (['angefragt', 'rueckgabe'].includes(b.status) || (b.status === 'schaden' && b.damage && b.damage.role === 'mieter'))).length;
     const renter = S.db.bookings.filter((b) => b.renterId === meId && b.status === 'uebergabe').length;
     return { owner, renter, all: owner + renter };
   }
@@ -678,6 +685,7 @@
     const other = S.user(tab === 'mieten' ? b.ownerId : b.renterId);
     const chat = `<a class="btn btn-ghost btn-sm" href="#chat-${t.id}-${other.id}">${icon('chat', 18)}Nachricht</a>`;
     const owner = tab === 'vermieten', late = S.isLate(b);
+    const lockedCancel = b.status === 'storniert' && (b.history || []).some((h) => h.reason === 'werkzeug_gesperrt');
     const chatIcon = `<a class="btn btn-ghost btn-sm btn-icon" href="#chat-${t.id}-${other.id}" aria-label="Nachricht an ${esc(other.name)}">${icon('chat', 18)}</a>`;
     const btn = (act, label, cls) => `<button class="btn ${cls || 'btn-ghost'} btn-sm" data-act="${act}" data-id="${b.id}">${label}</button>`;
     let actions = '', next = '';
@@ -695,14 +703,37 @@
         next = owner ? `Wartet auf die Bestätigung von ${esc(firstName(other.name))}.` : 'Prüf die Fotos und bestätige, dass du das Werkzeug so bekommen hast.';
         break;
       case 'laeuft':
-        actions = owner ? btn('protokoll', 'Übergabe-Fotos') + chatIcon : btn('doc-rueckgabe', `${icon('camera', 18)}Rückgabe mit Fotos`, 'btn-dark') + chatIcon;
+        actions = owner ? btn('protokoll', 'Übergabe-Fotos') + chatIcon : btn('doc-rueckgabe', `${icon('camera', 18)}Rückgabe mit Fotos`, 'btn-dark') + btn('extend', 'Verlängern') + btn('damage', 'Defekt melden') + chatIcon;
         next = late
           ? (owner ? `Rückgabe war am ${fmtDate(b.end)} fällig. Der Puffertag hält die nächste Miete frei.` : `Rückgabe war am ${fmtDate(b.end)} fällig. Bitte bring es zurück oder schreib ${esc(firstName(other.name))}.`)
           : `Rückgabe am ${fmtDate(b.end, { weekday: 'long', day: 'numeric', month: 'long' })}.`;
+        if (late) { const li = S.lateInfo(b); next += ` Verspätungsgebühr bisher ${euro(li.fee)} (${plural(li.days, 'Tag', 'Tage')} × ${dec(S.LATE_FEE_FACTOR)} × Tagespreis).`; }
         break;
       case 'rueckgabe':
-        actions = owner ? btn('abgeschlossen', 'Rückgabe bestätigen', 'btn-primary') + btn('protokoll', 'Fotos vergleichen') : chat;
+        actions = owner ? btn('abgeschlossen', 'Rückgabe bestätigen', 'btn-primary') + btn('protokoll', 'Fotos vergleichen') + btn('damage', 'Schaden melden') : chat;
         next = owner ? 'Vergleich die Fotos mit der Übergabe und bestätige die Rückgabe.' : `Wartet auf die Bestätigung von ${esc(firstName(other.name))}.`;
+        break;
+      case 'schaden': {
+        const d = b.damage || {}, byRenter = d.role === 'mieter', reporter = firstName(S.user(d.by || b.renterId).name);
+        actions = owner ? btn('abgeschlossen', byRenter ? 'Defekt anerkennen' : 'Fall abschließen', 'btn-primary') + (byRenter ? btn('streitfall', 'Widersprechen') : '') + btn('protokoll', 'Fotos')
+          : (byRenter ? '' : btn('streitfall', 'Widersprechen')) + btn('protokoll', 'Fotos') + chatIcon;
+        next = byRenter
+          ? (owner ? `${esc(reporter)} meldet einen Defekt ohne eigenes Verschulden. Erkennst du ihn an, gehen ${euro(d.refund || 0)} für die nicht genutzten Tage zurück.`
+            : `Du hast einen Defekt gemeldet. Erkennt ${esc(firstName(other.name))} ihn an, bekommst du ${euro(d.refund || 0)} für die nicht genutzten Tage zurück.`)
+          : (owner ? `Du hast ${euro(d.amount || 0)} Schaden gemeldet. Die Kaution deckt ihn, der Rest geht an ${esc(firstName(other.name))} zurück.`
+            : `${esc(reporter)} meldet ${euro(d.amount || 0)} Schaden. Die Kaution deckt ihn. Widersprichst du, prüft Toolloop Fotos und Chat.`);
+        if (d.note) next = `„${esc(d.note)}“ ` + next;
+        break;
+      }
+      case 'streitfall':
+        actions = btn('protokoll', 'Fotos') + chat;
+        next = 'Toolloop prüft die Fotos von Übergabe, Rückgabe und Schaden sowie den Chat. Die Prüfung durch einen Admin ist noch nicht gebaut.';
+        break;
+      case 'storniert':
+        if (lockedCancel) {
+          next = 'Das Werkzeug wurde nach einem Schaden gesperrt. Deine Miete ist kostenlos storniert.';
+          if (!owner) actions = btn('similar', 'Ähnliche in der Nähe');
+        }
         break;
       case 'abgeschlossen':
         if (!S.hasReviewed(b.id)) actions = btn('review', `${esc(firstName(other.name))} bewerten`, 'btn-primary');
@@ -713,7 +744,7 @@
       <a class="booking-top" href="#tool-${t.id}">
         ${photoHTML(t, 'ph-sm')}
         <div class="booking-body">
-          <span class="status ${late ? 'verspaetet' : b.status}">${late ? 'Verspätet' : STATUS_LABEL[b.status]}</span>
+          <span class="status ${late ? 'verspaetet' : b.status}">${late ? 'Verspätet' : lockedCancel ? 'Storniert' : STATUS_LABEL[b.status]}</span>
           <b>${esc(t.title)}</b>
           <span class="meta">${fmtDate(b.start)} – ${fmtDate(b.end)} · ${plural(b.days, 'Tag', 'Tage')} · ${euro(b.total)}</span>
           <span class="meta">${tab === 'mieten' ? 'von' : 'an'} ${esc(other.name)}</span>
@@ -726,7 +757,7 @@
     </article>`;
   }
 
-  const STATUS_LABEL = { angefragt: 'Angefragt', bestaetigt: 'Bestätigt', uebergabe: 'Übergabe', laeuft: 'Läuft', rueckgabe: 'Rückgabe', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
+  const STATUS_LABEL = { schaden: 'Schaden gemeldet', streitfall: 'Streitfall', angefragt: 'Angefragt', bestaetigt: 'Bestätigt', uebergabe: 'Übergabe', laeuft: 'Läuft', rueckgabe: 'Rückgabe', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
 
   // Fortschritt im Ablauf als schmale Schrittleiste
   function flowHTML(status, late) {
@@ -772,6 +803,86 @@
     dlg.showModal();
   }
 
+  // Verlängern, nur bis zur nächsten Miete (inkl. Puffer)
+  function openExtend(bookingId) {
+    const b = S.booking(bookingId), t = S.tool(b.toolId), o = S.user(b.ownerId);
+    const max = S.maxExtensionEnd(b), li = S.lateInfo(b);
+    const options = [];
+    if (max) {
+      for (let d = new Date(b.end + 'T00:00'); ;) {
+        d.setDate(d.getDate() + 1);
+        const v = iso(d);
+        if (v > max) break;
+        if (v < iso(new Date())) continue;
+        const add = Math.round((d - new Date(b.end + 'T00:00')) / 864e5);
+        options.push(`<option value="${v}">bis ${fmtDate(v, { weekday: 'short', day: 'numeric', month: 'short' })} · +${plural(add, 'Tag', 'Tage')} · +${euro(add * t.pricePerDay)}</option>`);
+      }
+    }
+    const dlg = document.getElementById('dlg');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>Miete verlängern</h2>
+      <p class="hint">${esc(t.title)} · bisher bis ${fmtDate(b.end)} · ${euro(t.pricePerDay)} / Tag</p>
+      ${options.length ? `<div class="field"><label for="xe">Neues Rückgabedatum</label><select id="xe">${options.join('')}</select></div>
+        <p class="hint">Verlängern geht bis zur nächsten Miete inklusive Puffertag, höchstens 14 Tage. ${li ? `Die überfälligen ${plural(li.days, 'Tag', 'Tage')} zahlst du dann zum normalen Tagespreis statt mit Verspätungsgebühr.` : ''}</p>
+        <div class="row-btns"><button class="btn btn-ghost" value="cancel">Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="xok">Verlängern</button></div>`
+      : `<p>Direkt danach ist das Werkzeug schon vergeben. Verlängern geht nicht, schreib ${esc(firstName(o.name))} oder bring es pünktlich zurück.</p>
+        <div class="row-btns"><a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">Nachricht</a><button class="btn btn-dark" style="flex:1">Schließen</button></div>`}
+    </form>`;
+    const ok = document.getElementById('xok');
+    if (ok) ok.onclick = () => {
+      const v = document.getElementById('xe').value;
+      S.extendBooking(b.id, v);
+      toast('Verlängert bis ' + fmtDate(v));
+    };
+    dlg.onclose = () => render();
+    dlg.showModal();
+  }
+
+  // Schaden melden: Mieter (Defekt während der Miete) oder Vermieter (Schaden bei der Rückgabe)
+  function openDamage(bookingId) {
+    const b = S.booking(bookingId), t = S.tool(b.toolId);
+    const isOwner = S.me().id === b.ownerId;
+    const other = S.user(isOwner ? b.renterId : b.ownerId);
+    const photos = [];
+    const dlg = document.getElementById('dlg');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>${isOwner ? 'Schaden melden' : 'Defekt melden'}</h2>
+      <p class="hint">${esc(t.title)} · ${isOwner ? 'Rückgabe von' : 'gemietet von'} ${esc(other.name)}</p>
+      <fieldset class="field"><legend>Fotos vom Schaden <span class="hint">(mindestens 1)</span></legend>
+        <div class="photo-grid" id="dpg"></div><span class="err" id="dpg-err"></span></fieldset>
+      <div class="field"><label for="dn">Was ist kaputt?</label>
+        <textarea id="dn" maxlength="500" placeholder="${isOwner ? 'Was fehlt oder ist beschädigt? Was kostet die Reparatur?' : 'Was ist passiert? Seit wann geht es nicht mehr?'}"></textarea><span class="err" id="dn-err"></span></div>
+      ${isOwner ? `<div class="field"><label for="da">Schaden in Euro</label><input type="number" id="da" min="1" max="5000" inputmode="numeric" placeholder="z. B. 40"><span class="err" id="da-err"></span></div>` : ''}
+      <p class="hint">${isOwner ? `Die Kaution deckt den Schaden, der Rest geht an ${esc(firstName(other.name))} zurück. Widerspricht ${esc(firstName(other.name))}, prüft Toolloop Fotos und Chat.`
+        : `Ohne eigenes Verschulden bekommst du die nicht genutzten Tage zurück (jetzt ${euro(S.refundFor(b))}). Bring das Werkzeug zurück.`}
+        Das Werkzeug wird gesperrt, spätere Mieten werden kostenlos storniert.</p>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="dok">Melden</button></div>
+    </form>`;
+    function renderDP() {
+      document.getElementById('dpg').innerHTML =
+        photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="Schadensfoto ${i + 1}"><button type="button" class="pg-del" data-ddel="${i}" aria-label="Foto ${i + 1} entfernen">${icon('x', 16)}</button></div>`).join('') +
+        (photos.length < 4 ? `<label class="pg-add">${icon('camera', 24)}<span>${photos.length ? 'Weiteres Foto' : 'Foto aufnehmen'}</span><input type="file" id="dphoto" accept="image/*" capture="environment" multiple class="sr-only"></label>` : '');
+      dlg.querySelectorAll('[data-ddel]').forEach((x) => { x.onclick = () => { photos.splice(+x.dataset.ddel, 1); renderDP(); }; });
+      const input = document.getElementById('dphoto');
+      if (input) input.onchange = (e) => [...e.target.files].slice(0, 4 - photos.length).forEach((file) =>
+        resizeImage(file, 720, (data) => { if (photos.length < 4) photos.push(data); document.getElementById('dpg-err').textContent = ''; renderDP(); }));
+    }
+    renderDP();
+    document.getElementById('dok').onclick = (e) => {
+      const note = document.getElementById('dn').value.trim();
+      const amount = isOwner ? Math.round(+document.getElementById('da').value) : null;
+      let bad = false;
+      document.getElementById('dpg-err').textContent = photos.length ? '' : (bad = true, 'Bitte mindestens ein Foto vom Schaden.');
+      document.getElementById('dn-err').textContent = note.length >= 5 ? '' : (bad = true, 'Beschreib kurz, was kaputt ist.');
+      if (isOwner) document.getElementById('da-err').textContent = amount >= 1 && amount <= 5000 ? '' : (bad = true, 'Bitte einen Betrag von 1 bis 5000 €.');
+      if (bad) { e.preventDefault(); return; }
+      S.reportDamage(b.id, photos.slice(), note, amount);
+      toast(S.save() ? 'Gemeldet. Das Werkzeug ist gesperrt.' : 'Speicher voll: Fotos fehlen nach dem Neuladen.');
+    };
+    dlg.onclose = () => render();
+    dlg.showModal();
+  }
+
   // Zustandsprotokoll ansehen: Fotos von Übergabe und Rückgabe nebeneinander
   function openProtocol(bookingId) {
     const b = S.booking(bookingId);
@@ -782,7 +893,7 @@
     dlg.innerHTML = `<form method="dialog">
       <h2>Zustandsprotokoll</h2>
       <p class="hint">${esc(S.tool(b.toolId).title)} · ${fmtDate(b.start)} – ${fmtDate(b.end)}</p>
-      ${part(b.handover, 'Übergabe')}${part(b.returned, 'Rückgabe')}
+      ${part(b.handover, 'Übergabe')}${part(b.returned, 'Rückgabe')}${part(b.damage, b.damage && b.damage.role === 'mieter' ? 'Defekt' : 'Schaden')}
       <div class="row-btns"><button class="btn btn-dark" style="flex:1">Schließen</button></div></form>`;
     dlg.onclose = null;
     dlg.showModal();

@@ -64,7 +64,7 @@
   function search({ query, category, radius }) {
     const q = (query || '').trim().toLowerCase();
     return db.tools
-      .filter((t) => t.ownerId !== db.currentUserId)
+      .filter((t) => t.ownerId !== db.currentUserId && !t.locked)
       .map((t) => ({ tool: t, dist: toolDistance(t) }))
       .filter((r) => r.dist <= radius)
       .filter((r) => !category || r.tool.category === category)
@@ -75,7 +75,7 @@
   // ---- Buchungsstatus ----
   // Ablauf laut CLAUDE.md: Angefragt, Bestätigt, Übergabe, Läuft, Rückgabe, Abgeschlossen.
   // Übergabe und Rückgabe werden mit Fotos dokumentiert und von der Gegenseite bestätigt.
-  // "Verspätet" wird aus dem Datum abgeleitet; Schaden und Streitfall folgen in Sprint 3.
+  // "Verspätet" wird aus dem Datum abgeleitet. Abweichungen: Schaden gemeldet, Streitfall.
   const FLOW = ['angefragt', 'bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe', 'abgeschlossen'];
   const ACTIVE = ['bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe'];
   const todayISO = () => iso(new Date());
@@ -93,12 +93,12 @@
 
   // Tage, an denen ein Werkzeug nicht verfügbar ist: Map Datum -> 'belegt' | 'puffer'.
   // Eine verspätete Rückgabe blockiert bis heute.
-  function blockedDays(toolId) {
+  function blockedDays(toolId, excludeId) {
     const map = new Map();
     const buf = bufferOf(tool(toolId));
     const add = (dt, kind) => { const k = iso(dt); if (map.get(k) !== 'belegt') map.set(k, kind); };
     db.bookings
-      .filter((b) => b.toolId === toolId && ACTIVE.includes(b.status))
+      .filter((b) => b.toolId === toolId && b.id !== excludeId && ACTIVE.includes(b.status))
       .forEach((b) => {
         const d = new Date(b.start + 'T00:00');
         const lastISO = isLate(b) ? todayISO() : b.end;
@@ -216,6 +216,8 @@
     bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen',
     uebergabe: 'Übergabe dokumentiert, bitte bestätigen', laeuft: 'Übergabe bestätigt, Miete läuft',
     rueckgabe: 'Rückgabe dokumentiert, bitte bestätigen', abgeschlossen: 'Rückgabe bestätigt, Miete abgeschlossen',
+    schaden: 'Schaden gemeldet, Werkzeug gesperrt', streitfall: 'Streitfall eröffnet, Toolloop prüft Fotos und Chat',
+    'schaden>abgeschlossen': 'Schadensfall abgeschlossen',
   };
 
   function setBookingStatus(id, status, extra) {
@@ -226,7 +228,8 @@
     b.history = b.history || [];
     b.history.push({ status, at: new Date().toISOString(), by: db.currentUserId });
     const to = db.currentUserId === b.ownerId ? b.renterId : b.ownerId;
-    if (STATUS_TEXT[status]) sendMessage(b.toolId, to, `${STATUS_TEXT[status]}: ${fmt(b.start)} – ${fmt(b.end)}`, 'system');
+    const text = STATUS_TEXT[from + '>' + status] || STATUS_TEXT[status];
+    if (text) sendMessage(b.toolId, to, `${text}: ${fmt(b.start)} – ${fmt(b.end)}`, 'system');
     log('booking_status_changed', Object.assign({ bookingId: id, from, to: status, late: from === 'laeuft' && b.end < todayISO() }, extra || {}));
   }
 
@@ -237,6 +240,73 @@
     log('handover_documented', { bookingId: id, kind, photos: photos.length });
     push('documentHandover', { id, kind, photos, note: note || '' });
     setBookingStatus(id, kind, { kind });
+  }
+
+  // ---- Verspätung, Verlängerung, Schaden ----
+  // Platzhalter laut CLAUDE.md (1,5-facher Tagespreis, höchstens 14 Tage verlängern), vom Team festzulegen
+  const LATE_FEE_FACTOR = 1.5, MAX_EXTENSION_DAYS = 14;
+  const addDays = (isoDate, n) => { const d = new Date(isoDate + 'T00:00'); d.setDate(d.getDate() + n); return iso(d); };
+  const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00') - new Date(a + 'T00:00')) / 864e5);
+
+  // Verspätungsgebühr bisher (nur Anzeige, Abzug aus der Kaution folgt mit der Zahlung)
+  function lateInfo(b) {
+    if (!isLate(b)) return null;
+    const days = daysBetween(b.end, todayISO());
+    return { days, fee: Math.round(days * tool(b.toolId).pricePerDay * LATE_FEE_FACTOR) };
+  }
+
+  // Spätestes mögliches Ende einer Verlängerung (bis zur nächsten Miete inkl. Puffer); null = nicht möglich
+  function maxExtensionEnd(b) {
+    const blocked = blockedDays(b.toolId, b.id);
+    let last = null;
+    for (let i = 1; i <= MAX_EXTENSION_DAYS; i++) {
+      const d = addDays(b.end, i);
+      if (blocked.has(d)) break;
+      if (d >= todayISO()) last = d;
+    }
+    return last;
+  }
+
+  function extendBooking(id, newEnd) {
+    const b = booking(id), t = tool(b.toolId);
+    const added = daysBetween(b.end, newEnd), oldEnd = b.end, wasLate = isLate(b);
+    b.end = newEnd; b.days += added; b.total = b.days * t.pricePerDay;
+    b.history = (b.history || []).concat({ status: b.status, at: new Date().toISOString(), by: db.currentUserId, extendedFrom: oldEnd, extendedTo: newEnd });
+    sendMessage(t.id, b.ownerId, `Miete verlängert bis ${fmt(newEnd)}, jetzt ${b.days} Tage, ${b.total} €`, 'system');
+    log('booking_extended', { bookingId: id, toolId: t.id, from: oldEnd, to: newEnd, addedDays: added, total: b.total, wasLate });
+    push('extendBooking', { id, end: newEnd });
+  }
+
+  // Anteilige Erstattung bei Defekt ohne eigenes Verschulden: nicht genutzte Tage
+  function refundFor(b) {
+    const used = Math.max(daysBetween(b.start, todayISO()) + 1, 0);
+    return Math.max(0, b.days - used) * tool(b.toolId).pricePerDay;
+  }
+
+  // Mieter meldet Defekt während der Miete, Vermieter meldet Schaden bei der Rückgabe.
+  // Werkzeug wird gesperrt, Folgemieter werden kostenlos storniert.
+  function reportDamage(id, photos, note, amount) {
+    const b = booking(id), t = tool(b.toolId);
+    const role = db.currentUserId === b.renterId ? 'mieter' : 'vermieter';
+    const refund = role === 'mieter' ? refundFor(b) : 0;
+    b.damage = { by: db.currentUserId, role, photos, note, amount: role === 'vermieter' ? amount : null, refund, at: new Date().toISOString() };
+    t.locked = true;
+    const follow = db.bookings.filter((x) => x.toolId === t.id && x.id !== id && ['angefragt', 'bestaetigt'].includes(x.status));
+    follow.forEach((x) => {
+      x.status = 'storniert';
+      x.history = (x.history || []).concat({ status: 'storniert', at: new Date().toISOString(), by: t.ownerId, reason: 'werkzeug_gesperrt' });
+      if (x.renterId) db.messages.push({ id: newId('m'), toolId: t.id, fromId: t.ownerId, toId: x.renterId, ts: new Date().toISOString(), kind: 'system',
+        text: `Werkzeug nach Schaden gesperrt, deine Miete wurde kostenlos storniert: ${fmt(x.start)} – ${fmt(x.end)}` });
+    });
+    log('damage_reported', { bookingId: id, toolId: t.id, category: t.category, role, amount: b.damage.amount, refund, photos: photos.length, cancelledFollowUps: follow.map((x) => x.id) });
+    push('reportDamage', { id, photos, note, amount: role === 'vermieter' ? amount : undefined });
+    setBookingStatus(id, 'schaden', { kind: 'damage' });
+  }
+
+  function unlockTool(toolId) {
+    tool(toolId).locked = false;
+    log('tool_unlocked', { toolId });
+    push('unlockTool', { toolId });
   }
 
   function addReview(bookingId, stars, text) {
@@ -352,6 +422,7 @@
     ready, users, login, logout, pull, get mode() { return remote ? (remote.user ? 'server' : 'login') : 'local'; },
     me, user, tool, booking, toolDistance, ratingFor, ratingForTool, search, blockedDays,
     FLOW, isLate, bufferOf, setBuffer, documentHandover,
+    lateInfo, maxExtensionEnd, extendBooking, refundFor, reportDamage, unlockTool, LATE_FEE_FACTOR,
     isFav, toggleFav, favorites, favCount,
     thread, conversations, unreadCount, markRead, sendMessage,
     setCurrentUser, addTool, requestBooking, setBookingStatus, addReview, hasReviewed, exportJSON,
