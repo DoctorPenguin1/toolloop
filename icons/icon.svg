@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs><mask id="ham" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="200"><rect width="200" height="200" fill="#fff"/><g transform="rotate(35 100 100)" stroke="#000" stroke-width="14" stroke-linejoin="round"><rect x="72" y="52" width="56" height="26" rx="5"/><rect x="93" y="72" width="14" height="78" rx="6"/></g></mask></defs>
+<rect width="1024" height="1024" fill="#1F2326"/>
+<g transform="translate(152 310) scale(3.6) translate(0 -44)">
+<path d="M100 100 C130 50 190 50 190 100 C190 150 130 150 100 100 C70 50 10 50 10 100 C10 150 70 150 100 100 Z" fill="none" stroke="#FFC21A" stroke-width="14" stroke-linejoin="round" mask="url(#ham)"/>
+<g transform="rotate(35 100 100)" fill="#FFC21A"><rect x="72" y="52" width="56" height="26" rx="5"/><rect x="93" y="72" width="14" height="78" rx="6"/></g>
+</g></svg>

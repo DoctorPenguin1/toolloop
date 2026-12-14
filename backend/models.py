@@ -5,7 +5,7 @@ Datumswerte ohne Uhrzeit sind ISO-Strings (YYYY-MM-DD), Zeitpunkte ISO mit Z (UT
 """
 from typing import Optional
 
-from sqlalchemy import Boolean, JSON, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, JSON, ForeignKey, Integer, String, Text, LargeBinary
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -103,3 +103,12 @@ class Event(Base):
     user_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
     type: Mapped[str] = mapped_column(String(40), index=True)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Upload(Base):
+    """Hochgeladene Fotos. Liegen in der Datenbank, weil Hosting-Dienste wie Render keine dauerhafte Festplatte haben."""
+    __tablename__ = "uploads"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    mime: Mapped[str] = mapped_column(String(20))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[str] = mapped_column(String(32))

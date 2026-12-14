@@ -19,6 +19,27 @@ Danach http://localhost:8000 öffnen und eine Testperson wählen (Demo-Login ohn
 - Für eine öffentliche Demo `ALLOW_RESET=0` und `ALLOW_EXPORT=0` setzen, damit niemand die Daten zurücksetzt oder alle Nachrichten exportiert.
 - API-Dokumentation: http://localhost:8000/api/docs
 
+### Online stellen (kostenlos: Render + Neon)
+
+Render baut die App aus diesem Repo, Neon stellt die PostgreSQL-Datenbank. Beide haben einen Gratis-Tarif; Konten legt ihr selbst an (Login mit GitHub geht).
+
+1. **Neon:** Auf neon.tech ein Projekt anlegen (Region Frankfurt). Unter „Connect“ die Verbindungs-URL kopieren (`postgresql://…`).
+2. **Render:** Auf render.com „New → Blueprint“ wählen und das Repo `toolloop` verbinden. Render liest `render.yaml` und fragt nach `DATABASE_URL`: dort die URL aus Neon einfügen.
+3. Nach dem ersten Build läuft die App unter `https://toolloop-….onrender.com`. Beim ersten Start legt sie die Tabellen an und erzeugt die Testdaten.
+4. Jeder Push auf `main` stellt automatisch eine neue Version online.
+
+Gut zu wissen:
+- Die Gratis-Instanz schläft nach 15 Minuten ohne Besucher ein; der erste Aufruf danach dauert bis zu einer Minute. Vor einer Präsentation einmal öffnen.
+- `render.yaml` setzt `ALLOW_RESET=0`, `ALLOW_EXPORT=0` und `DEMO_PHOTOS=0`. Die Beispielfotos in `img/werkzeuge` stammen aus fremden Inseraten und werden online nicht ausgeliefert; dort erscheint „Foto folgt“, bis ihr eigene Fotos hochladet.
+- Hochgeladene Fotos liegen in der Datenbank (Tabelle `uploads`), weil Render keine dauerhafte Festplatte hat.
+- Die Testdaten sind relativ zum Tag des ersten Starts erzeugt. Für frische Daten in Neon die Tabellen leeren (oder kurz `ALLOW_RESET=1` setzen und im Profil zurücksetzen).
+
+### Aufs Handy (PWA)
+
+Ist die App online, in Safari öffnen und „Teilen → Zum Home-Bildschirm“ wählen (Android/Chrome: „App installieren“). Toolloop startet dann mit eigenem Icon und ohne Browserleiste. Icons liegen in `icons/`, die Beschreibung in `manifest.webmanifest`.
+
+Für TestFlight bräuchte es zusätzlich eine native Hülle (z. B. Capacitor, dafür Node.js und Xcode) und einen Account im Apple Developer Program.
+
 ### Ohne Server
 
 Das Frontend läuft weiter auch allein (z. B. im claude.ai-Link). Findet es keinen Server, speichert es im Browser:
@@ -105,6 +126,8 @@ backend/models.py   Datenmodell (Tabellen)
 backend/seed.py     Testdaten-Generator (gleicher Seed wie js/seed.js)
 backend/db.py       Datenbankverbindung (SQLite oder PostgreSQL)
 start.sh            Startskript
+render.yaml         Konfiguration für Render (Hosting)
+manifest.webmanifest, icons/   App-Icon und Installation aufs Handy (PWA)
 planung/            Projektplan als Import für monday.com
 CLAUDE.md           Projektkontext für Claude Code
 ```

@@ -1,0 +1,25 @@
+# Render Blueprint: Toolloop als kostenloser Web Service.
+# In Render: New > Blueprint > dieses Repo wählen. DATABASE_URL fragt Render beim Anlegen ab
+# (Verbindungs-URL aus Neon einfügen). Zugangsdaten nie hier eintragen.
+services:
+  - type: web
+    name: toolloop
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: DATABASE_URL
+        sync: false
+      - key: ALLOW_RESET
+        value: "0"
+      - key: ALLOW_EXPORT
+        value: "0"
+      - key: DEMO_PHOTOS
+        value: "0"

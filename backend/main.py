@@ -23,17 +23,19 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, select, inspect, text
 from sqlalchemy.orm import Session
 
 from . import seed as seedmod
 from .db import DATABASE_URL, IS_SQLITE, ROOT, UPLOAD_DIR, Base, SessionLocal, engine
-from .models import Booking, Event, Favorite, Message, Read, Review, Tool, User
+from .models import Booking, Event, Favorite, Message, Read, Review, Tool, Upload, User
 
 ALLOW_RESET = os.environ.get("ALLOW_RESET", "1") != "0"
 ALLOW_EXPORT = os.environ.get("ALLOW_EXPORT", "1") != "0"
+# Die Beispielfotos in img/werkzeuge sind Screenshots aus fremden Inseraten: öffentlich abschalten (DEMO_PHOTOS=0)
+DEMO_PHOTOS = os.environ.get("DEMO_PHOTOS", "1") != "0"
 
 FLOW = ["angefragt", "bestaetigt", "uebergabe", "laeuft", "rueckgabe", "abgeschlossen"]
 ACTIVE = ["bestaetigt", "uebergabe", "laeuft", "rueckgabe"]
@@ -108,8 +110,8 @@ def new_id(prefix: str, wanted: Optional[str], model, db: Session) -> str:
     return prefix + uuid.uuid4().hex[:12]
 
 
-def save_photos(data_urls, max_count: int = 4) -> list:
-    """Fotos als data-URL annehmen, prüfen und als Datei ablegen. Gibt URLs zurück."""
+def save_photos(db: Session, data_urls, max_count: int = 4) -> list:
+    """Fotos als data-URL annehmen, prüfen und in der Datenbank ablegen. Gibt URLs zurück."""
     if not isinstance(data_urls, list):
         fail("Fotos fehlen.")
     urls = []
@@ -128,10 +130,9 @@ def save_photos(data_urls, max_count: int = 4) -> list:
             fail("Foto konnte nicht gelesen werden.")
         if len(raw) > 3 * 1024 * 1024:
             fail("Ein Foto ist größer als 3 MB.")
-        ext = "jpg" if m.group(1) == "jpeg" else m.group(1)
-        name = f"{uuid.uuid4().hex}.{ext}"
-        (UPLOAD_DIR / name).write_bytes(raw)
-        urls.append(f"/uploads/{name}")
+        uid = uuid.uuid4().hex
+        db.add(Upload(id=uid, mime=f"image/{m.group(1)}", data=raw, created_at=now_iso()))
+        urls.append(f"/uploads/{uid}")
     return urls
 
 
@@ -250,7 +251,7 @@ def snapshot(db: Session, me: User) -> dict:
 # ---------------------------------------------------------------- Testdaten
 
 def load_seed(db: Session):
-    for model in (Event, Read, Favorite, Message, Review, Booking, Tool, User):
+    for model in (Event, Read, Favorite, Message, Review, Booking, Tool, User, Upload):
         db.execute(delete(model))
     data = seedmod.generate(date.today())
     for u in data["users"]:
@@ -426,7 +427,7 @@ def a_add_tool(db, me, body):
     buf = body.get("bufferDays", 1)
     if buf not in (0, 1, 2, 3):
         fail("Puffer muss zwischen 0 und 3 Tagen liegen.")
-    photos = save_photos(body.get("photos") or [])
+    photos = save_photos(db, body.get("photos") or [])
     t = Tool(id=new_id("t", body.get("id"), Tool, db), owner_id=me.id, title=title, category=body["category"],
              condition=body["condition"], price_per_day=price, description=(body.get("description") or "")[:400],
              photos=photos, buffer_days=buf, created_at=today_iso())
@@ -518,7 +519,7 @@ def a_document_handover(db, me, body):
             fail("Die Rückgabe dokumentiert die Mieterin oder der Mieter während der Miete.", 409)
     else:
         fail("Unbekannter Schritt.")
-    photos = save_photos(body.get("photos") or [])
+    photos = save_photos(db, body.get("photos") or [])
     if not photos:
         fail("Ohne Foto geht es nicht: Die Fotos klären später, ob ein Schaden schon da war.")
     record = {"photos": photos, "note": (body.get("note") or "").strip()[:300], "by": me.id, "at": now_iso()}
@@ -549,7 +550,7 @@ def a_report_damage(db, me, body):
     note = (body.get("note") or "").strip()[:500]
     if len(note) < 5:
         fail("Beschreib kurz, was kaputt ist.")
-    photos = save_photos(body.get("photos") or [])
+    photos = save_photos(db, body.get("photos") or [])
     if not photos:
         fail("Bitte mindestens ein Foto vom Schaden.")
     amount = None
@@ -656,9 +657,29 @@ ACTIONS = {
 
 # ---------------------------------------------------------------- Frontend ausliefern
 # Nur die Ordner des Frontends, nie das ganze Projekt (Datenbank, Code, .venv bleiben privat).
-for folder in ("css", "js", "img"):
+for folder in ("css", "js", "icons") + (("img",) if DEMO_PHOTOS else ()):
     app.mount(f"/{folder}", StaticFiles(directory=ROOT / folder), name=folder)
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+UPLOAD_RE = re.compile(r"^[a-f0-9]{32}(\.(jpg|png|webp))?$")
+
+
+@app.get("/uploads/{name}", include_in_schema=False)
+def upload(name: str, db: Session = Depends(get_db)):
+    if not UPLOAD_RE.match(name):
+        raise HTTPException(404)
+    row = db.get(Upload, name.split(".")[0])
+    headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    if row:
+        return Response(content=row.data, media_type=row.mime, headers=headers)
+    old = UPLOAD_DIR / name  # Fotos aus älteren lokalen Versionen
+    if old.is_file():
+        return FileResponse(old, headers=headers)
+    raise HTTPException(404)
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+def manifest():
+    return FileResponse(ROOT / "manifest.webmanifest", media_type="application/manifest+json")
 
 
 @app.get("/", include_in_schema=False)
