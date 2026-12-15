@@ -450,7 +450,7 @@
     });
   }
 
-  // ---------- Tage sperren (B4): Vermieter wählt Tage, an denen das Werkzeug nicht verfügbar ist ----------
+  // ---------- Tage sperren (B5): Vermieter wählt Tage, an denen das Werkzeug nicht verfügbar ist ----------
   function screenBlockDays(id) {
     const t = S.tool(id);
     if (!t || t.ownerId !== S.me().id || t.deletedAt) return go('#tool-' + id);

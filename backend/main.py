@@ -286,14 +286,14 @@ def blocked_days(db: Session, tool: Tool, exclude_booking: Optional[str] = None)
         for i in range(1, buf + 1):
             add(end + timedelta(days=i), "puffer")
             add(start - timedelta(days=i), "puffer")
-    for k in tool.blocked_dates or []:  # vom Vermieter gesperrt (B4)
+    for k in tool.blocked_dates or []:  # vom Vermieter gesperrt (B5)
         if out.get(k) != "belegt":
             out[k] = "gesperrt"
     return out
 
 
 def check_bookable(t: Tool):
-    """Gelöscht, Beispiel oder pausiert: keine Anfrage (V6, D6, B4)."""
+    """Gelöscht, Beispiel oder pausiert: keine Anfrage (V6, D6, B5)."""
     if t.deleted_at:
         fail("Dieses Inserat gibt es nicht mehr.", 409)
     if t.example:
@@ -808,14 +808,14 @@ def _own_tool(db, me, body) -> Tool:
 
 
 def a_set_paused(db, me, body):
-    """Inserat pausieren oder wieder anbieten (B4). Laufende Buchungen bleiben bestehen."""
+    """Inserat pausieren oder wieder anbieten (B5). Laufende Buchungen bleiben bestehen."""
     t = _own_tool(db, me, body)
     t.paused = bool(body.get("paused")) or None
     log(db, me.id, "tool_paused" if t.paused else "tool_resumed", {"toolId": t.id})
 
 
 def a_set_blocked_dates(db, me, body):
-    """Einzelne Tage sperren, z. B. Urlaub oder eigener Bedarf (B4). Nur heute und später, höchstens 366 Tage."""
+    """Einzelne Tage sperren, z. B. Urlaub oder eigener Bedarf (B5). Nur heute und später, höchstens 366 Tage."""
     t = _own_tool(db, me, body)
     days = body.get("dates")
     if not isinstance(days, list) or len(days) > 366 or not all(isinstance(d, str) and DATE_RE.match(d) for d in days):

@@ -596,7 +596,7 @@ fieldset.pg-dragging .photo-grid, .photo-grid.pg-dragging { outline: 3px dashed 
 fieldset.pg-dragging .pg-add { border-color: var(--messing); background: var(--gelbhell); }
 .pg-hint { margin-top: 6px; }
 
-/* Beispiel, Pausiert, Verfügbarkeit, Löschen (D6, B4, V6) */
+/* Beispiel, Pausiert, Verfügbarkeit, Löschen (D6, B5, V6) */
 .item-badge { position: absolute; top: 8px; left: 8px; z-index: 1; padding: 3px 9px; border-radius: 20px; background: var(--graphit); color: var(--gelb); font-family: var(--head); font-weight: 700; font-size: 12px; letter-spacing: .02em; }
 .item-badge.muted { background: var(--weiss); color: var(--stahl); box-shadow: inset 0 0 0 1px var(--linie); }
 .example-note { background: var(--gelbhell); color: var(--graphit); border-radius: var(--r); padding: 10px 12px; font-size: 14px; order: 2; }

@@ -51,7 +51,7 @@ class Tool(Base):
     locked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)  # gesperrt nach Schadensmeldung
     deposit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # Kaution in Euro (S2), geht direkt an den Vermieter
     created_at: Mapped[str] = mapped_column(String(10))
-    # Verfügbarkeit (B4): pausiert und einzelne gesperrte Tage ["2026-12-24", …]
+    # Verfügbarkeit (B5): pausiert und einzelne gesperrte Tage ["2026-12-24", …]
     paused: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     blocked_dates: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
     # Löschen (V6): nur ausgeblendet, damit Buchungen, Verträge und Bewertungen erhalten bleiben

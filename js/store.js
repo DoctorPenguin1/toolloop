@@ -109,7 +109,7 @@
           const before = new Date(b.start + 'T00:00'); before.setDate(before.getDate() - i); add(before, 'puffer');
         }
       });
-    // vom Vermieter gesperrte Tage (B4)
+    // vom Vermieter gesperrte Tage (B5)
     ((tool(toolId) || {}).blockedDates || []).forEach((k) => { if (map.get(k) !== 'belegt') map.set(k, 'gesperrt'); });
     return map;
   }
