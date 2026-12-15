@@ -11,10 +11,22 @@ Umgebungsvariablen (alle optional):
   DATABASE_URL     PostgreSQL-Verbindung; ohne Angabe SQLite unter data/toolloop.db
   ALLOW_RESET      "0" verbietet das Zurücksetzen der Testdaten (für öffentliche Demos)
   ALLOW_EXPORT     "0" sperrt /api/export (vollständiger Datenexport)
+  DEMO_LOGIN       "0" schaltet die Testpersonen-Auswahl ab (nur echte Konten), Standard "1"
+  DEMO_DATA        "0": beim ersten Start keine erfundenen Testdaten anlegen (MVP mit echten Nutzern)
+  STATS_TOKEN      Schlüssel für /api/stats (Kennzahlen für die Auswertung); ohne Angabe nur, wenn ALLOW_EXPORT an ist
+  PROTECTION_FEE   angezeigter Preis für den Schutz je Miete in Euro (Platzhalter, Standard 3)
+
+MVP (Seminar 40Days2Biz, Branch mvp-seminar): echte Konten mit E-Mail und Passwort, Startseite,
+Schutz-Wunsch bei der Buchung (wird nur gemessen, nicht verkauft) und Bezahlung von Hand bei der
+Übergabe, die der Vermieter in der App bestätigt.
 """
 import base64
 import binascii
+import hashlib
+import hmac
 import os
+import random
+import secrets
 import re
 import time
 import uuid
@@ -22,7 +34,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, select, inspect, text
@@ -30,16 +42,26 @@ from sqlalchemy.orm import Session
 
 from . import seed as seedmod
 from .db import DATABASE_URL, IS_SQLITE, ROOT, UPLOAD_DIR, Base, SessionLocal, engine
-from .models import Booking, Event, Favorite, Message, Read, Review, Tool, Upload, User
+from .models import AuthSession, Booking, Event, Favorite, Message, Read, Review, Tool, Upload, User
 
 ALLOW_RESET = os.environ.get("ALLOW_RESET", "1") != "0"
 ALLOW_EXPORT = os.environ.get("ALLOW_EXPORT", "1") != "0"
 # Die Beispielfotos in img/werkzeuge sind Screenshots aus fremden Inseraten: öffentlich abschalten (DEMO_PHOTOS=0)
 DEMO_PHOTOS = os.environ.get("DEMO_PHOTOS", "1") != "0"
+DEMO_LOGIN = os.environ.get("DEMO_LOGIN", "1") != "0"
+DEMO_DATA = os.environ.get("DEMO_DATA", "1") != "0"
+STATS_TOKEN = os.environ.get("STATS_TOKEN", "")
+# Platzhalter: Preis, der beim Schutz-Wunsch angezeigt wird. Den Schutz gibt es in der Testphase nicht,
+# es wird nichts berechnet; gemessen wird, wer ihn zu diesem Preis wählen würde. Wert legt das Team fest.
+PROTECTION_FEE = int(os.environ.get("PROTECTION_FEE", "3"))
+PAY_METHODS = {"bar": "bar", "paypal": "per PayPal", "andere": "anders"}
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,100}\.[^@\s]{2,20}$")
 
 FLOW = ["angefragt", "bestaetigt", "uebergabe", "laeuft", "rueckgabe", "abgeschlossen"]
 ACTIVE = ["bestaetigt", "uebergabe", "laeuft", "rueckgabe"]
-CLIENT_EVENTS = {"app_opened", "search", "tool_viewed", "user_switched"}
+CLIENT_EVENTS = {"app_opened", "search", "search_no_result", "tool_viewed", "user_switched"}
+# Ereignisse ohne Anmeldung (Startseite), nur Zählung
+ANON_EVENTS = {"landing_viewed", "landing_cta", "signup_started", "legal_viewed"}
 MONTHS = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."]
 STATUS_TEXT = {
     "bestaetigt": "Anfrage bestätigt", "abgelehnt": "Anfrage abgelehnt", "storniert": "Anfrage zurückgezogen",
@@ -102,10 +124,38 @@ def get_db():
         db.close()
 
 
-def current_user(db: Session = Depends(get_db), x_demo_user: Optional[str] = Header(default=None)) -> User:
-    user = db.get(User, x_demo_user) if x_demo_user else None
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def hash_pw(pw: str) -> str:
+    salt = secrets.token_bytes(16)
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000)
+    return f"pbkdf2$200000${salt.hex()}${h.hex()}"
+
+
+def check_pw(pw: str, stored: Optional[str]) -> bool:
+    try:
+        _, rounds, salt, h = (stored or "").split("$")
+        calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(rounds))
+        return hmac.compare_digest(calc.hex(), h)
+    except ValueError:
+        return False
+
+
+def current_user(db: Session = Depends(get_db), x_demo_user: Optional[str] = Header(default=None),
+                 authorization: Optional[str] = Header(default=None)) -> User:
+    """Echte Konten melden sich mit Token an. Testpersonen (ohne E-Mail) nur, wenn DEMO_LOGIN an ist."""
+    user = None
+    if authorization and authorization.startswith("Bearer "):
+        s = db.get(AuthSession, token_hash(authorization[7:].strip()))
+        user = db.get(User, s.user_id) if s else None
+    elif DEMO_LOGIN and x_demo_user:
+        user = db.get(User, x_demo_user)
+        if user and user.email:
+            user = None  # echte Konten nie über den Demo-Kopf
     if not user:
-        fail("Bitte wähle eine Testperson.", 401)
+        fail("Bitte melde dich an.", 401)
     return user
 
 
@@ -216,7 +266,8 @@ TOOL_F = [("id", "id"), ("ownerId", "owner_id"), ("title", "title"), ("category"
 BOOKING_F = [("id", "id"), ("toolId", "tool_id"), ("renterId", "renter_id"), ("ownerId", "owner_id"),
              ("start", "start"), ("end", "end"), ("days", "days"), ("total", "total"), ("status", "status"),
              ("message", "message"), ("createdAt", "created_at"), ("handover", "handover"),
-             ("returned", "returned"), ("history", "history"), ("damage", "damage")]
+             ("returned", "returned"), ("history", "history"), ("damage", "damage"),
+             ("protection", "protection"), ("protectionFee", "protection_fee"), ("paid", "paid")]
 REVIEW_F = [("id", "id"), ("bookingId", "booking_id"), ("fromId", "from_id"), ("toId", "to_id"),
             ("toolId", "tool_id"), ("role", "role"), ("stars", "stars"), ("text", "text"), ("createdAt", "created_at")]
 MESSAGE_F = [("id", "id"), ("toolId", "tool_id"), ("fromId", "from_id"), ("toId", "to_id"),
@@ -248,7 +299,7 @@ def snapshot(db: Session, me: User) -> dict:
     fav_counts = dict(db.execute(select(Favorite.tool_id, func.count()).group_by(Favorite.tool_id)).all())
     reads = {r.conv_key: r.ts for r in db.scalars(select(Read).where(Read.user_id == me.id))}
     return {
-        "rev": _rev, "today": today_iso(), "currentUserId": me.id,
+        "rev": _rev, "today": today_iso(), "currentUserId": me.id, "currentUserReal": bool(me.email),
         "users": users,
         "tools": [camel(t, TOOL_F) for t in db.scalars(select(Tool))],
         "bookings": bookings,
@@ -306,7 +357,7 @@ def startup():
     Base.metadata.create_all(engine)
     add_missing_columns()
     with SessionLocal() as db:
-        if not db.scalar(select(func.count()).select_from(User)):
+        if DEMO_DATA and not db.scalar(select(func.count()).select_from(User)):
             load_seed(db)
 
 
@@ -319,8 +370,89 @@ def health():
 
 @app.get("/api/users")
 def users(db: Session = Depends(get_db)):
-    """Auswahl für den Demo-Login."""
-    return [{"id": u.id, "name": u.name, "district": u.district} for u in db.scalars(select(User).order_by(func.length(User.id), User.id))]
+    """Auswahl für den Demo-Login: nur Testpersonen, nur wenn DEMO_LOGIN an ist."""
+    if not DEMO_LOGIN:
+        return []
+    q = select(User).where(User.email.is_(None)).order_by(func.length(User.id), User.id)
+    return [{"id": u.id, "name": u.name, "district": u.district} for u in db.scalars(q)]
+
+
+@app.get("/api/config")
+def config():
+    return {"demoLogin": DEMO_LOGIN, "protectionFee": PROTECTION_FEE,
+            "districts": [d[0] for d in seedmod.DISTRICTS], "payMethods": PAY_METHODS}
+
+
+def new_session(db: Session, user: User) -> str:
+    token = secrets.token_urlsafe(32)
+    db.add(AuthSession(token_hash=token_hash(token), user_id=user.id, created_at=now_iso()))
+    return token
+
+
+@app.post("/api/auth/register")
+def register(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
+    name = " ".join(str(body.get("name") or "").split())[:40]
+    email = str(body.get("email") or "").strip().lower()
+    pw = str(body.get("password") or "")
+    district = body.get("district")
+    coords = {d[0]: (d[1], d[2]) for d in seedmod.DISTRICTS}
+    if len(name) < 2:
+        fail("Bitte gib einen Namen an, z. B. Vorname und ersten Buchstaben des Nachnamens.")
+    if not EMAIL_RE.match(email):
+        fail("Bitte gib eine gültige E-Mail-Adresse an.")
+    if len(pw) < 8:
+        fail("Das Passwort braucht mindestens 8 Zeichen.")
+    if district not in coords:
+        fail("Bitte wähle deinen Stadtteil.")
+    if body.get("terms") is not True or body.get("adult") is not True:
+        fail("Bitte bestätige die Nutzungsbedingungen, den Datenschutzhinweis und dass du volljährig bist.")
+    if db.scalar(select(User).where(User.email == email)):
+        fail("Zu dieser E-Mail gibt es schon ein Konto. Bitte melde dich an.", 409)
+    x, y = coords[district]
+    # Lage nur ungefähr: Stadtteil plus Zufall, keine Adresse
+    u = User(id="u" + uuid.uuid4().hex[:12], name=name, district=district,
+             x=round(x + random.uniform(-0.6, 0.6), 2), y=round(y + random.uniform(-0.6, 0.6), 2),
+             member_since=today_iso(), email=email, pw_hash=hash_pw(pw), terms_at=now_iso())
+    db.add(u)
+    db.flush()
+    token = new_session(db, u)
+    log(db, u.id, "account_created", {"district": district, "intent": body.get("intent") if body.get("intent") in ("mieten", "vermieten") else None})
+    db.commit()
+    bump()
+    return {"token": token, "userId": u.id}
+
+
+@app.post("/api/auth/login")
+def login(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
+    email = str(body.get("email") or "").strip().lower()
+    u = db.scalar(select(User).where(User.email == email)) if email else None
+    if not u or not check_pw(str(body.get("password") or ""), u.pw_hash):
+        fail("E-Mail oder Passwort stimmt nicht.", 401)
+    token = new_session(db, u)
+    log(db, u.id, "logged_in", {})
+    db.commit()
+    return {"token": token, "userId": u.id}
+
+
+@app.post("/api/auth/logout")
+def logout(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
+    if authorization and authorization.startswith("Bearer "):
+        db.execute(delete(AuthSession).where(AuthSession.token_hash == token_hash(authorization[7:].strip())))
+        db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/track")
+def track(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
+    """Zählt Aufrufe der Startseite ohne Anmeldung (keine Personendaten)."""
+    type_ = body.get("type")
+    if type_ not in ANON_EVENTS:
+        fail("Unbekanntes Ereignis.")
+    payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+    payload = {k: str(v)[:40] for k, v in list(payload.items())[:4]}
+    log(db, None, type_, payload)
+    db.commit()
+    return {"ok": True}
 
 
 @app.get("/api/state")
@@ -475,9 +607,11 @@ def a_request_booking(db, me, body):
     if not range_free(blocked_days(db, t), start, end):
         fail("In diesem Zeitraum ist das Werkzeug schon vergeben.", 409)
     msg = (body.get("message") or "").strip()[:300]
+    protection = body.get("protection") if body.get("protection") in ("mit", "ohne") else None
     b = Booking(id=new_id("b", body.get("id"), Booking, db), tool_id=t.id, renter_id=me.id, owner_id=t.owner_id,
                 start=start, end=end, days=days, total=days * t.price_per_day, status="angefragt", message=msg,
-                created_at=today_iso(), history=[{"status": "angefragt", "at": now_iso(), "by": me.id}])
+                created_at=today_iso(), history=[{"status": "angefragt", "at": now_iso(), "by": me.id}],
+                protection=protection, protection_fee=PROTECTION_FEE if protection else None)
     db.add(b)
     db.flush()
     db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=me.id, to_id=t.owner_id,
@@ -486,7 +620,8 @@ def a_request_booking(db, me, body):
     if msg:
         db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=me.id, to_id=t.owner_id,
                        text=msg, ts=now_iso(), kind="text"))
-    log(db, me.id, "booking_requested", {"bookingId": b.id, "toolId": t.id, "days": days, "total": b.total})
+    log(db, me.id, "booking_requested", {"bookingId": b.id, "toolId": t.id, "days": days, "total": b.total,
+                                          "protection": protection, "protectionFee": b.protection_fee})
     return {"id": b.id}
 
 
@@ -651,9 +786,33 @@ def a_log(db, me, body):
     log(db, me.id, type_, payload)
 
 
+def a_confirm_payment(db, me, body):
+    """MVP: Der Vermieter bestätigt, dass er das Geld bei der Übergabe bekommen hat (bar, PayPal …)."""
+    b = _booking(db, body.get("id"))
+    if me.id != b.owner_id:
+        fail("Den Eingang bestätigt der Vermieter.", 403)
+    if b.status not in ACTIVE + ["abgeschlossen"]:
+        fail("Bezahlt wird erst nach der Bestätigung.", 409)
+    if b.paid:
+        fail("Die Zahlung ist schon bestätigt.", 409)
+    method = body.get("method") if body.get("method") in PAY_METHODS else None
+    try:
+        amount = int(body.get("amount"))
+    except (TypeError, ValueError):
+        amount = -1
+    if not method or not 0 <= amount <= 10000:
+        fail("Bitte Betrag und Zahlungsweg angeben.")
+    b.paid = {"amount": amount, "method": method, "at": now_iso(), "by": me.id}
+    system_message(db, b, me.id, f"Zahlung erhalten: {amount} € {PAY_METHODS[method]}")
+    log(db, me.id, "payment_confirmed", {"bookingId": b.id, "amount": amount, "total": b.total,
+                                         "method": method, "matchesTotal": amount == b.total})
+
+
 def a_reset(db, me, body):
-    if not ALLOW_RESET:
+    if not ALLOW_RESET or not DEMO_DATA:
         fail("Zurücksetzen ist auf diesem Server abgeschaltet.", 403)
+    if db.scalar(select(func.count()).select_from(User).where(User.email.is_not(None))):
+        fail("Es gibt echte Konten. Zurücksetzen würde sie löschen und ist deshalb gesperrt.", 403)
     load_seed(db)
 
 
@@ -662,7 +821,66 @@ ACTIONS = {
     "setBuffer": a_set_buffer, "requestBooking": a_request_booking, "setBookingStatus": a_set_booking_status,
     "documentHandover": a_document_handover, "addReview": a_add_review, "log": a_log, "reset": a_reset,
     "reportDamage": a_report_damage, "unlockTool": a_unlock_tool, "extendBooking": a_extend_booking,
+    "confirmPayment": a_confirm_payment,
 }
+
+
+# ---------------------------------------------------------------- Kennzahlen (MVP-Auswertung)
+
+@app.get("/api/stats")
+def stats(token: str = Query(default=""), scope: str = Query(default="real"), db: Session = Depends(get_db)):
+    """Zählungen für den Hypothesentest, ohne Personendaten. scope=real: nur echte Konten; scope=all: alle."""
+    if STATS_TOKEN:
+        if not hmac.compare_digest(token, STATS_TOKEN):
+            fail("Falscher Schlüssel.", 403)
+    elif not ALLOW_EXPORT:
+        fail("Kennzahlen sind auf diesem Server abgeschaltet.", 403)
+    real = scope != "all"
+    uq = select(User)
+    if real:
+        uq = uq.where(User.email.is_not(None))
+    ids = {u.id for u in db.scalars(uq)}
+    tools = [t for t in db.scalars(select(Tool)) if t.owner_id in ids]
+    bookings = [b for b in db.scalars(select(Booking)) if b.renter_id in ids]
+    events = [e for e in db.scalars(select(Event)) if e.user_id in ids or e.user_id is None]
+    ev = {}
+    for e in events:
+        ev[e.type] = ev.get(e.type, 0) + 1
+    to = {}
+    for e in events:
+        if e.type == "booking_status_changed":
+            k = e.payload.get("to")
+            to[k] = to.get(k, 0) + 1
+    no_hits = {}
+    for e in events:
+        if e.type == "search_no_result":
+            q = str(e.payload.get("query") or e.payload.get("category") or "").strip().lower()[:40] or "(leer)"
+            no_hits[q] = no_hits.get(q, 0) + 1
+    status = {}
+    for b in bookings:
+        status[b.status] = status.get(b.status, 0) + 1
+    paid = [b for b in bookings if b.paid]
+    return {
+        "scope": "nur echte Konten" if real else "alle, auch Testpersonen",
+        "konten": len(ids), "inserate": len(tools),
+        "funnel": {
+            "startseite_aufrufe": ev.get("landing_viewed", 0), "startseite_klicks": ev.get("landing_cta", 0),
+            "registrierung_begonnen": ev.get("signup_started", 0), "konten_angelegt": ev.get("account_created", 0),
+            "suchen": ev.get("search", 0), "suchen_ohne_treffer": ev.get("search_no_result", 0),
+            "inserate_angesehen": ev.get("tool_viewed", 0), "anfragen": ev.get("booking_requested", 0),
+            "bestaetigt": to.get("bestaetigt", 0), "uebergabe_bestaetigt": to.get("laeuft", 0),
+            "abgeschlossen": to.get("abgeschlossen", 0), "zahlung_bestaetigt": ev.get("payment_confirmed", 0),
+            "bewertungen": ev.get("review_created", 0), "inserate_eingestellt": ev.get("tool_created", 0),
+        },
+        "schutz": {"mit": sum(1 for b in bookings if b.protection == "mit"),
+                   "ohne": sum(1 for b in bookings if b.protection == "ohne"),
+                   "angezeigter_preis_eur": PROTECTION_FEE},
+        "zahlungen": {"anzahl": len(paid), "summe_eur": sum(b.paid["amount"] for b in paid),
+                      "wie_vereinbart": sum(1 for b in paid if b.paid["amount"] == b.total),
+                      "wege": {m: sum(1 for b in paid if b.paid["method"] == m) for m in PAY_METHODS}},
+        "buchungen_nach_status": status,
+        "suchen_ohne_treffer_top": sorted(no_hits.items(), key=lambda kv: -kv[1])[:10],
+    }
 
 
 # ---------------------------------------------------------------- Frontend ausliefern

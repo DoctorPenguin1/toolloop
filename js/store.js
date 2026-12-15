@@ -37,7 +37,7 @@
   let seq = Date.now();
   const newId = (p) => p + (++seq).toString(36);
 
-  const CLIENT_EVENTS = ['app_opened', 'search', 'tool_viewed', 'user_switched'];
+  const CLIENT_EVENTS = ['app_opened', 'search', 'search_no_result', 'tool_viewed', 'user_switched'];
   function log(type, payload) {
     if (remote) { if (CLIENT_EVENTS.includes(type)) push('log', { type, payload: payload || {} }, true); return; }
     db.events.push({ id: newId('e'), ts: new Date().toISOString(), userId: db.currentUserId, type, payload: payload || {} });
@@ -194,12 +194,13 @@
 
   const fmt = (s) => new Date(s + 'T00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'short' });
 
-  function requestBooking(toolId, start, end, message) {
+  function requestBooking(toolId, start, end, message, protection) {
     const t = tool(toolId);
     const days = Math.round((new Date(end + 'T00:00') - new Date(start + 'T00:00')) / 864e5) + 1;
     const b = {
       id: newId('b'), toolId, renterId: db.currentUserId, ownerId: t.ownerId,
       start, end, days, total: days * t.pricePerDay, status: 'angefragt', message: message || '', createdAt: iso(new Date()),
+      protection: protection || null,
     };
     db.bookings.push(b);
     // Anfrage erscheint auch im Chat
@@ -207,8 +208,8 @@
     muteMessages = true; // der Server legt die Nachricht zur Anfrage selbst an
     if (message) sendMessage(toolId, t.ownerId, message);
     muteMessages = false;
-    log('booking_requested', { bookingId: b.id, toolId, days, total: b.total });
-    push('requestBooking', { id: b.id, toolId, start, end, message: message || '' });
+    log('booking_requested', { bookingId: b.id, toolId, days, total: b.total, protection: protection || null });
+    push('requestBooking', { id: b.id, toolId, start, end, message: message || '', protection: protection || null });
     return b;
   }
 
@@ -322,6 +323,13 @@
     return r;
   }
 
+  // MVP: Geld fließt von Hand bei der Übergabe, der Vermieter bestätigt den Eingang
+  function confirmPayment(id, amount, method) {
+    const b = booking(id);
+    b.paid = { amount, method, at: new Date().toISOString(), by: db.currentUserId };
+    log('payment_confirmed', { bookingId: id, amount, total: b.total, method, matchesTotal: amount === b.total });
+    push('confirmPayment', { id, amount, method });
+  }
   const hasReviewed = (bookingId) => db.reviews.some((r) => r.bookingId === bookingId && r.fromId === db.currentUserId);
 
   function exportJSON() {
@@ -339,24 +347,28 @@
 
   // ---- Server-Modus ----
   const USER_KEY = 'toolloop.demoUser';
-  let remote = null; // { user, rev }
+  const TOKEN_KEY = 'toolloop.token';
+  let remote = null; // { user, token, rev }
+  const store = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* egal */ } };
   let queue = Promise.resolve();
 
   function api(path, opts) {
-    const headers = Object.assign({ 'Content-Type': 'application/json' }, remote && remote.user ? { 'X-Demo-User': remote.user } : {});
+    const auth = remote && remote.token ? { Authorization: 'Bearer ' + remote.token } : remote && remote.user ? { 'X-Demo-User': remote.user } : {};
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, auth);
     return fetch(path, Object.assign({ cache: 'no-store' }, opts, { headers }));
   }
   const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
   // Aktuellen Stand vom Server holen; true, wenn sich etwas geändert hat
   async function pull(force) {
-    if (!remote || !remote.user) return false;
+    if (!remote || !(remote.user || remote.token)) return false;
     const res = await api('/api/state' + (!force && remote.rev ? '?since=' + remote.rev : ''));
     if (res.status === 401) { logout(); emit('store:changed'); return false; }
     if (!res.ok) return false;
     const data = await res.json();
     if (data.unchanged) return false;
     remote.rev = data.rev;
+    remote.user = data.currentUserId;
     db = data;
     emit('store:changed');
     return true;
@@ -390,9 +402,36 @@
   }
   function logout() {
     if (!remote) return;
-    remote.user = null; remote.rev = null;
-    try { localStorage.removeItem(USER_KEY); } catch (e) { /* egal */ }
+    if (remote.token) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + remote.token } }).catch(() => {});
+    remote.user = null; remote.token = null; remote.rev = null;
+    store(USER_KEY, null); store(TOKEN_KEY, null);
   }
+  // Echte Konten (MVP): registrieren und anmelden; Fehlertext vom Server oder null
+  async function auth(kind, body) {
+    let res;
+    try { res = await fetch('/api/auth/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+    catch (e) { return 'Keine Verbindung zum Server.'; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return data.detail || 'Das hat nicht geklappt.';
+    remote.token = data.token; remote.user = data.userId; remote.rev = null;
+    store(TOKEN_KEY, data.token); store(USER_KEY, null);
+    await pull(true);
+    return null;
+  }
+  const register = (body) => auth('register', body);
+  const signin = (email, password) => auth('login', { email, password });
+  let cfg = null;
+  async function config() {
+    if (cfg) return cfg;
+    try { const r = await fetch('/api/config', { cache: 'no-store' }); cfg = r.ok ? await r.json() : null; } catch (e) { cfg = null; }
+    return cfg || { demoLogin: true, protectionFee: 3, districts: [], payMethods: { bar: 'bar', paypal: 'per PayPal', andere: 'anders' } };
+  }
+  // Zählung auf der Startseite (ohne Anmeldung)
+  function track(type, payload) {
+    if (!remote) return;
+    fetch('/api/track', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, payload: payload || {} }) }).catch(() => {});
+  }
+  const isReal = () => !!(db && db.currentUserReal);
 
   // Start: Server erreichbar? Dann Servermodus, sonst lokal.
   async function boot() {
@@ -402,14 +441,14 @@
       const info = await h.json();
       if (!info || info.ok !== true || !info.db) throw new Error('kein Toolloop-Server');
     } catch (e) { return 'local'; }
-    let saved = null;
-    try { saved = localStorage.getItem(USER_KEY); } catch (e) { /* egal */ }
-    remote = { user: saved, rev: null };
-    if (saved && await pull(true)) {
+    let saved = null, token = null;
+    try { saved = localStorage.getItem(USER_KEY); token = localStorage.getItem(TOKEN_KEY); } catch (e) { /* egal */ }
+    remote = { user: token ? null : saved, token, rev: null };
+    if ((token || saved) && await pull(true)) {
       setInterval(() => { if (!document.hidden) pull(false); }, 8000);
       return 'server';
     }
-    remote.user = null;
+    remote.user = null; remote.token = null; store(TOKEN_KEY, null);
     setInterval(() => { if (!document.hidden && remote.user) pull(false); }, 8000);
     return 'login';
   }
@@ -419,7 +458,7 @@
 
   window.Store = {
     get db() { return db; }, save, reset, log,
-    ready, users, login, logout, pull, get mode() { return remote ? (remote.user ? 'server' : 'login') : 'local'; },
+    ready, users, login, logout, pull, register, signin, config, track, isReal, confirmPayment, get mode() { return remote ? (remote.user ? 'server' : 'login') : 'local'; },
     me, user, tool, booking, toolDistance, ratingFor, ratingForTool, search, blockedDays,
     FLOW, isLate, bufferOf, setBuffer, documentHandover,
     lateInfo, maxExtensionEnd, extendBooking, refundFor, reportDamage, unlockTool, LATE_FEE_FACTOR,

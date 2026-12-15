@@ -34,6 +34,28 @@ Gut zu wissen:
 - Hochgeladene Fotos liegen in der Datenbank (Tabelle `uploads`), weil Render keine dauerhafte Festplatte hat.
 - Die Testdaten sind relativ zum Tag des ersten Starts erzeugt. Für frische Daten in Neon die Tabellen leeren (oder kurz `ALLOW_RESET=1` setzen und im Profil zurücksetzen).
 
+### MVP mit echten Nutzern (Branch `mvp-seminar`)
+
+Für den Test im Seminar 40Days2Biz (Lernziel: Zahlungsbereitschaft, Angebot, Vertrauen):
+
+- **Startseite** für Besucher ohne Konto, mit „Werkzeug finden“ und „Werkzeug anbieten“.
+- **Echte Konten** mit E-Mail und Passwort (Passwort nur als PBKDF2-Hash, Anmeldung per Token). Stadtteil statt Adresse, Lage nur ungefähr.
+- **Schutz-Wunsch** bei jeder Anfrage: „Ohne Schutz“ oder „Mit Schutz + 3 €“. Den Schutz gibt es in der Testphase nicht, es wird nichts berechnet; gemessen wird nur die Wahl.
+- **Geld von Hand:** Bezahlt wird bei der Übergabe bar oder per PayPal direkt an den Vermieter. Der Vermieter bestätigt den Eingang in der App („Geld erhalten“). Toolloop zieht kein Geld ein und nimmt keine Gebühr.
+- **Rechtliches** (`#rechtliches`): Entwurf für Nutzungsbedingungen, Datenschutz und Impressum, Platzhalter vom Team auszufüllen.
+- **Kennzahlen:** `GET /api/stats?token=…` liefert nur Summen (Trichter, Schutz-Wahl, Zahlungen, Suchen ohne Treffer), keine Personendaten. `scope=all` zählt auch Testpersonen.
+
+Umgebungsvariablen dazu:
+
+| Variable | Wirkung | lokal | online (`render.yaml`) |
+|---|---|---|---|
+| `DEMO_LOGIN` | Auswahl der Testpersonen (`#demo`) | an | `0` |
+| `DEMO_DATA` | erfundene Testdaten beim ersten Start | an | `0` |
+| `STATS_TOKEN` | Schlüssel für `/api/stats` | leer (dann nur mit `ALLOW_EXPORT`) | in Render selbst eintragen |
+| `PROTECTION_FEE` | angezeigter Schutzpreis in Euro (Platzhalter) | 3 | 3 |
+
+Achtung: Ist online schon eine Datenbank mit Testdaten befüllt, bleiben die Testpersonen darin, bis jemand sie löscht. Für den echten Test eine leere Datenbank nehmen.
+
 ### Aufs Handy (PWA)
 
 Ist die App online, in Safari öffnen und „Teilen → Zum Home-Bildschirm“ wählen (Android/Chrome: „App installieren“). Toolloop startet dann mit eigenem Icon und ohne Browserleiste. Icons liegen in `icons/`, die Beschreibung in `manifest.webmanifest`.

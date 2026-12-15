@@ -55,7 +55,11 @@
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
     map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+    shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/>',
+    cash: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M7 9v.01M17 15v.01"/>',
   };
+  // Einstellungen vom Server (Schutzpreis, Stadtteile, Demo-Login), beim Start geladen
+  let CFG = { demoLogin: true, protectionFee: 3, districts: [], payMethods: { bar: 'bar', paypal: 'per PayPal', andere: 'anders' } };
   const catIcon = (cat, size) => icon(ICON['cat-' + cat] ? 'cat-' + cat : 'cat-sonst', size);
   const icon = (name, size) => `<svg viewBox="0 0 24 24" width="${size || 22}" height="${size || 22}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
   const STAR_PATH = 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z';
@@ -187,7 +191,11 @@
       }
       if (logIt) {
         clearTimeout(logTimer);
-        logTimer = setTimeout(() => S.log('search', { query: searchState.query, category: searchState.category, radiusKm: searchState.radius, results: res.length }), 600);
+        logTimer = setTimeout(() => {
+          const p = { query: searchState.query, category: searchState.category, radiusKm: searchState.radius, results: res.length };
+          S.log('search', p);
+          if (!res.length) S.log('search_no_result', p); // Lücke im Angebot (MVP-Lernziel Angebot)
+        }, 600);
       }
     }
 
@@ -385,6 +393,11 @@
         <div class="cal" id="cal"></div>
         <div class="legend"><span><s>12</s> belegt</span><span><i class="lg-buffer">12</i> Puffertag (${bufferText(S.bufferOf(t))})</span><span>Erst Start-, dann Endtag antippen</span></div>
         <div class="summary" id="sum"></div>
+        <fieldset class="field protect"><legend>${icon('shield', 18)} Schutz bei Schäden</legend>
+          <div class="seg"><input type="radio" name="prot" id="prot-ohne" value="ohne"><label for="prot-ohne">Ohne Schutz</label>
+            <input type="radio" name="prot" id="prot-mit" value="mit"><label for="prot-mit">Mit Schutz + ${euro(CFG.protectionFee)}</label></div>
+          <p class="hint">Der Schutz soll Schäden am Werkzeug während der Miete abdecken. <b>In der Testphase gibt es ihn noch nicht, und es wird nichts berechnet.</b> Mit deiner Wahl hilfst du uns zu entscheiden, ob wir ihn anbieten. Bis dahin klärt ihr Schäden direkt miteinander.</p>
+        </fieldset>
         <div class="field"><label for="msg">Nachricht an ${esc(o.name)} <span class="hint">(optional)</span></label>
           <textarea id="msg" maxlength="300" placeholder="Wofür brauchst du es? Wann passt dir die Abholung?"></textarea></div>
       </div>
@@ -451,15 +464,18 @@
       $s.innerHTML = `
         <div class="summary-line"><span>${fmtDate(start, { weekday: 'short', day: 'numeric', month: 'short' })} – ${fmtDate(last, { weekday: 'short', day: 'numeric', month: 'short' })}</span><span>${plural(days, 'Tag', 'Tage')}</span></div>
         <div class="summary-line"><span>${days} × ${euro(t.pricePerDay)}</span><span>${euro(total)}</span></div>
-        <div class="summary-line summary-total"><span>Mietpreis</span><span>${euro(total)}</span></div>
-        <p class="hint">Du zahlst erst, wenn ${esc(o.name)} zusagt. Bezahlung, Kaution und Versicherung sind im Prototyp noch nicht eingebaut.</p>`;
-      $b.innerHTML = `<b>${euro(total)}</b><small>${plural(days, 'Tag', 'Tage')}</small>`;
-      $send.disabled = false;
+        ${prot() === 'mit' ? `<div class="summary-line"><span>Schutz (Testphase: nicht berechnet)</span><span><s>${euro(CFG.protectionFee)}</s> 0 €</span></div>` : ''}
+        <div class="summary-line summary-total"><span>Bei der Übergabe zu zahlen</span><span>${euro(total)}</span></div>
+        <p class="hint">${icon('cash', 16)} Du zahlst erst bei der Übergabe direkt an ${esc(o.name)}, bar oder per PayPal. Toolloop nimmt in der Testphase keine Gebühr.</p>`;
+      $b.innerHTML = `<b>${euro(total)}</b><small>${prot() ? plural(days, 'Tag', 'Tage') : 'Schutz wählen'}</small>`;
+      $send.disabled = !prot();
     }
 
+    const prot = () => (document.querySelector('input[name=prot]:checked') || {}).value || null;
+    document.querySelectorAll('input[name=prot]').forEach((r) => { r.onchange = renderSum; });
     document.getElementById('send').onclick = () => {
-      if (!start) return;
-      S.requestBooking(t.id, start, end || start, document.getElementById('msg').value.trim());
+      if (!start || !prot()) return;
+      S.requestBooking(t.id, start, end || start, document.getElementById('msg').value.trim(), prot());
       toast('Anfrage an ' + o.name + ' gesendet');
       go('#buchungen-mieten');
     };
@@ -671,6 +687,7 @@
         if (act === 'protokoll') return openProtocol(id);
         if (act === 'extend') return openExtend(id);
         if (act === 'damage') return openDamage(id);
+        if (act === 'pay') return openPayment(id);
         if (act === 'similar') { searchState.category = S.tool(S.booking(id).toolId).category; searchState.query = ''; return go('#suche'); }
         const wasDamage = S.booking(id).status === 'schaden';
         const msgs = { bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', laeuft: 'Übergabe bestätigt. Die Miete läuft.', abgeschlossen: wasDamage ? 'Schadensfall abgeschlossen' : 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.', streitfall: 'Streitfall eröffnet. Toolloop prüft Fotos und Chat.' };
@@ -730,8 +747,8 @@
         next = byRenter
           ? (owner ? `${esc(reporter)} meldet einen Defekt ohne eigenes Verschulden. Erkennst du ihn an, gehen ${euro(d.refund || 0)} für die nicht genutzten Tage zurück.`
             : `Du hast einen Defekt gemeldet. Erkennt ${esc(firstName(other.name))} ihn an, bekommst du ${euro(d.refund || 0)} für die nicht genutzten Tage zurück.`)
-          : (owner ? `Du hast ${euro(d.amount || 0)} Schaden gemeldet. Die Kaution deckt ihn, der Rest geht an ${esc(firstName(other.name))} zurück.`
-            : `${esc(reporter)} meldet ${euro(d.amount || 0)} Schaden. Die Kaution deckt ihn. Widersprichst du, prüft Toolloop Fotos und Chat.`);
+          : (owner ? `Du hast ${euro(d.amount || 0)} Schaden gemeldet. In der Testphase gibt es keine Kaution und keinen Schutz: Klärt den Ausgleich bitte direkt miteinander.`
+            : `${esc(reporter)} meldet ${euro(d.amount || 0)} Schaden. In der Testphase gibt es keine Kaution und keinen Schutz: Klärt den Ausgleich bitte direkt miteinander. Widersprichst du, schaut sich das Toolloop-Team Fotos und Chat an.`);
         if (d.note) next = `„${esc(d.note)}“ ` + next;
         break;
       }
@@ -750,6 +767,13 @@
         if (b.handover) actions += btn('protokoll', 'Protokoll');
         break;
     }
+    // MVP: Geld fließt bei der Übergabe von Hand, der Vermieter bestätigt den Eingang
+    const payable = ['bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe', 'abgeschlossen'].includes(b.status);
+    let pay = '';
+    if (b.paid) pay = `${icon('cash', 16)} Bezahlt: ${euro(b.paid.amount)} ${esc(CFG.payMethods[b.paid.method] || '')}, bestätigt am ${fmtDate(b.paid.at.slice(0, 10))}`;
+    else if (payable && owner) { pay = `${icon('cash', 16)} Noch kein Geldeingang bestätigt (${euro(b.total)}, bar oder PayPal bei der Übergabe).`; actions += btn('pay', 'Geld erhalten', b.status === 'bestaetigt' ? 'btn-ghost' : 'btn-primary'); }
+    else if (payable) pay = `${icon('cash', 16)} Bezahl ${euro(b.total)} bei der Übergabe direkt an ${esc(firstName(other.name))}, bar oder per PayPal.`;
+    const protTag = b.protection === 'mit' ? `<span class="meta">${icon('shield', 14)} Schutz gewünscht (Testphase, nicht berechnet)</span>` : '';
     return `<article class="booking">
       <a class="booking-top" href="#tool-${t.id}">
         ${photoHTML(t, 'ph-sm')}
@@ -758,11 +782,13 @@
           <b>${esc(t.title)}</b>
           <span class="meta">${fmtDate(b.start)} – ${fmtDate(b.end)} · ${plural(b.days, 'Tag', 'Tage')} · ${euro(b.total)}</span>
           <span class="meta">${tab === 'mieten' ? 'von' : 'an'} ${esc(other.name)}</span>
+          ${protTag}
         </div>
       </a>
       ${b.message && b.status === 'angefragt' ? `<p class="booking-msg">„${esc(b.message)}“</p>` : ''}
       ${S.FLOW.includes(b.status) && b.status !== 'abgeschlossen' ? flowHTML(b.status, late) : ''}
       ${next ? `<p class="booking-next">${next}</p>` : ''}
+      ${pay ? `<p class="booking-pay${b.paid ? ' paid' : ''}">${pay}</p>` : ''}
       ${actions ? `<div class="booking-actions">${actions}</div>` : ''}
     </article>`;
   }
@@ -909,6 +935,30 @@
     dlg.showModal();
   }
 
+  function openPayment(bookingId) {
+    const b = S.booking(bookingId);
+    const other = S.user(b.renterId);
+    const dlg = document.getElementById('dlg');
+    dlg.setAttribute('aria-label', 'Geldeingang bestätigen');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>Geld von ${esc(other.name)} erhalten?</h2>
+      <p class="hint">${esc(S.tool(b.toolId).title)} · ${fmtDate(b.start)} – ${fmtDate(b.end)} · vereinbart ${euro(b.total)}</p>
+      <div class="field"><label for="pa">Erhaltener Betrag in Euro</label><input type="number" id="pa" min="0" max="10000" step="1" inputmode="numeric" value="${b.total}"><span class="err" id="pa-err"></span></div>
+      <fieldset class="field"><legend>Wie?</legend><div class="seg seg-3">${Object.entries(CFG.payMethods).map(([k, label], i) =>
+        `<input type="radio" name="pm" id="pm-${k}" value="${k}" ${i === 0 ? 'checked' : ''}><label for="pm-${k}">${k === 'bar' ? 'Bar' : k === 'paypal' ? 'PayPal' : 'Anders'}</label>`).join('')}</div></fieldset>
+      <p class="hint">Toolloop zieht kein Geld ein. Du bestätigst nur, dass du es bekommen hast.</p>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="pok">Eingang bestätigen</button></div>
+    </form>`;
+    document.getElementById('pok').onclick = (e) => {
+      const amount = Number(document.getElementById('pa').value);
+      if (!Number.isInteger(amount) || amount < 0 || amount > 10000) { e.preventDefault(); document.getElementById('pa-err').textContent = 'Bitte einen Betrag in ganzen Euro angeben.'; return; }
+      S.confirmPayment(bookingId, amount, dlg.querySelector('input[name=pm]:checked').value);
+      toast('Zahlung bestätigt');
+      setTimeout(render, 0);
+    };
+    dlg.showModal();
+  }
+
   function openReview(bookingId) {
     const b = S.booking(bookingId);
     const isRenter = b.renterId === S.me().id;
@@ -970,7 +1020,11 @@
           : `<div class="empty"><p>${own ? 'Du hast noch nichts eingestellt.' : 'Keine Inserate.'}</p>${own ? '<a class="btn btn-dark btn-sm" href="#einstellen">Werkzeug einstellen</a>' : ''}</div>`}</section>
         <section class="ad-section"><h2>Bewertungen</h2>
           ${r.count ? r.list.slice().reverse().slice(0, 8).map(reviewHTML).join('') : '<p class="hint">Noch keine Bewertungen.</p>'}</section>
-        ${own ? `
+        ${own && S.isReal() ? `
+        <section class="ad-section">
+          <p class="hint">Angemeldet mit deiner E-Mail-Adresse. Toolloop ist in der Testphase. <a href="#rechtliches">Nutzungsbedingungen, Datenschutz, Impressum</a></p>
+          <div class="booking-actions"><button class="btn btn-ghost btn-sm" id="out">Abmelden</button></div>
+        </section>` : own ? `
         <section class="demo-box">
           <h2>Prototyp</h2>
           <p class="hint">Alle Personen, Inserate, Nachrichten, Buchungen und Bewertungen sind Testdaten aus dem Generator. ${S.mode === 'server' ? 'Gespeichert wird auf dem Server, alle sehen denselben Stand.' : 'Gespeichert wird nur in diesem Browser.'}</p>
@@ -988,13 +1042,15 @@
     const b = document.getElementById('back');
     if (b) b.onclick = back('#suche');
     if (!own) return;
+    const $out0 = document.getElementById('out');
+    if (S.isReal()) { if ($out0) $out0.onclick = () => { S.logout(); go('#start'); }; return; }
     document.getElementById('who').onchange = (e) => {
       S.setCurrentUser(e.target.value);
       toast('Du siehst die App jetzt als ' + S.me().name);
       render();
     };
     const $out = document.getElementById('out');
-    if ($out) $out.onclick = () => { S.logout(); go('#login'); };
+    if ($out) $out.onclick = () => { S.logout(); go('#start'); };
     const $exp = document.getElementById('exp');
     if ($exp) $exp.onclick = async () => {
       const json = S.exportJSON();
@@ -1021,10 +1077,124 @@
     };
   }
 
+  // ---------- Startseite (I1, MVP) ----------
+  function screenStart() {
+    S.track('landing_viewed', { ref: (document.referrer || '').split('/')[2] || '' });
+    $app.innerHTML = `<div class="screen landing">
+      <header class="landing-top"><span class="brand">${LOGO}<span class="brand-word">Tool<span>loop</span></span></span><a class="btn btn-ghost btn-sm" href="#anmelden">Anmelden</a></header>
+      <section class="hero">
+        <h1>Besorg's Dir beim Nachbarn.</h1>
+        <p>Werkzeug für ein paar Euro am Tag mieten statt kaufen, von Leuten aus deinem Stadtteil. Oder das eigene vermieten, das sonst im Keller liegt.</p>
+        <div class="hero-ctas">
+          <a class="btn btn-primary" href="#registrieren-mieten" data-cta="mieten">Werkzeug finden</a>
+          <a class="btn btn-dark" href="#registrieren-vermieten" data-cta="vermieten">Werkzeug anbieten</a>
+        </div>
+      </section>
+      <section class="steps" aria-label="So funktioniert's">
+        <div><span class="step-no">1</span><h2>Finden</h2><p>Such im Umkreis nach Bohrmaschine, Leiter oder Hochdruckreiniger und sieh Zustand, Preis und Bewertungen.</p></div>
+        <div><span class="step-no">2</span><h2>Anfragen</h2><p>Wähl die Tage und schick eine Anfrage. Der Vermieter sagt zu oder ab, ihr schreibt im Chat.</p></div>
+        <div><span class="step-no">3</span><h2>Abholen und zahlen</h2><p>Bei der Übergabe fotografiert ihr den Zustand. Bezahlt wird direkt vor Ort, bar oder per PayPal.</p></div>
+      </section>
+      <section class="landing-note">
+        <h2>Testphase</h2>
+        <p>Toolloop ist ein Projekt von Studierenden der DHBW Stuttgart und startet gerade im Testbetrieb. Es gibt noch keine Versicherung und keine Kaution, und Toolloop nimmt keine Gebühr. Wir wollen herausfinden, ob Mieten beim Nachbarn für dich funktioniert.</p>
+      </section>
+      <footer class="landing-foot"><a href="#rechtliches">Nutzungsbedingungen · Datenschutz · Impressum</a>${CFG.demoLogin ? ' · <a href="#demo">Demo mit Testpersonen</a>' : ''}</footer>
+    </div>`;
+    $app.querySelectorAll('[data-cta]').forEach((a) => { a.onclick = () => S.track('landing_cta', { cta: a.dataset.cta }); });
+  }
+
+  function authField(id, label, type, attrs) {
+    return `<div class="field"><label for="${id}">${label}</label><input type="${type}" id="${id}" ${attrs || ''}></div>`;
+  }
+
+  function screenRegister(intent) {
+    intent = intent === 'vermieten' ? 'vermieten' : 'mieten';
+    S.track('signup_started', { intent });
+    $app.innerHTML = `<div class="screen login">
+      <div class="backbar"><a class="icon-btn" href="#start" aria-label="Zurück">${icon('back')}</a><h1>Konto anlegen</h1></div>
+      <p class="hint">${intent === 'vermieten' ? 'Danach stellst du gleich dein erstes Werkzeug ein.' : 'Danach siehst du, was es in deiner Nähe gibt.'} Kostenlos, Toolloop nimmt in der Testphase keine Gebühr.</p>
+      <form class="auth-form" id="rf" novalidate>
+        ${authField('rn', 'Name, wie andere ihn sehen', 'text', 'autocomplete="nickname" maxlength="40" placeholder="z. B. Vorname und erster Buchstabe"')}
+        ${authField('re', 'E-Mail', 'email', 'autocomplete="email" maxlength="120"')}
+        ${authField('rp', 'Passwort <span class="hint">(mindestens 8 Zeichen)</span>', 'password', 'autocomplete="new-password" minlength="8"')}
+        <div class="field"><label for="rd">Stadtteil</label><select id="rd"><option value="">Bitte wählen</option>${CFG.districts.map((d) => `<option>${esc(d)}</option>`).join('')}</select>
+          <span class="hint">Andere sehen nur den Stadtteil und eine ungefähre Entfernung, nie deine Adresse.</span></div>
+        <label class="check"><input type="checkbox" id="rt"> <span>Ich habe die <a href="#rechtliches" target="_blank">Nutzungsbedingungen und den Datenschutzhinweis</a> gelesen und bin einverstanden.</span></label>
+        <label class="check"><input type="checkbox" id="ra"> <span>Ich bin mindestens 18 Jahre alt.</span></label>
+        <p class="err" id="rerr" role="alert"></p>
+        <button class="btn btn-primary btn-block" id="rbtn">Konto anlegen</button>
+        <p class="hint">Schon ein Konto? <a href="#anmelden">Anmelden</a></p>
+      </form></div>`;
+    document.getElementById('rf').onsubmit = async (e) => {
+      e.preventDefault();
+      const v = (id) => document.getElementById(id).value.trim();
+      const $err = document.getElementById('rerr'), $btn = document.getElementById('rbtn');
+      $btn.disabled = true; $err.textContent = '';
+      const err = await S.register({ name: v('rn'), email: v('re'), password: document.getElementById('rp').value, district: v('rd'),
+        terms: document.getElementById('rt').checked, adult: document.getElementById('ra').checked, intent });
+      $btn.disabled = false;
+      if (err) { $err.textContent = err; return; }
+      toast('Willkommen bei Toolloop, ' + firstName(S.me().name) + '!');
+      go(intent === 'vermieten' ? '#einstellen' : '#suche');
+    };
+  }
+
+  function screenSignin() {
+    $app.innerHTML = `<div class="screen login">
+      <div class="backbar"><a class="icon-btn" href="#start" aria-label="Zurück">${icon('back')}</a><h1>Anmelden</h1></div>
+      <form class="auth-form" id="lf" novalidate>
+        ${authField('le', 'E-Mail', 'email', 'autocomplete="email"')}
+        ${authField('lp', 'Passwort', 'password', 'autocomplete="current-password"')}
+        <p class="err" id="lerr" role="alert"></p>
+        <button class="btn btn-primary btn-block" id="lbtn">Anmelden</button>
+        <p class="hint">Noch kein Konto? <a href="#registrieren-mieten">Konto anlegen</a>. Passwort vergessen? Schreib uns (Kontakt im <a href="#rechtliches">Impressum</a>).</p>
+      </form></div>`;
+    document.getElementById('lf').onsubmit = async (e) => {
+      e.preventDefault();
+      const $err = document.getElementById('lerr'), $btn = document.getElementById('lbtn');
+      $btn.disabled = true; $err.textContent = '';
+      const err = await S.signin(document.getElementById('le').value.trim(), document.getElementById('lp').value);
+      $btn.disabled = false;
+      if (err) { $err.textContent = err; return; }
+      toast('Angemeldet als ' + S.me().name);
+      go('#suche');
+    };
+  }
+
+  // Entwurf: vom Team zu prüfen und zu ergänzen, keine Rechtsberatung
+  function screenLegal() {
+    if (S.mode === 'login') S.track('legal_viewed', {});
+    const loggedOut = S.mode === 'login';
+    $app.innerHTML = `<div class="screen legal">
+      <div class="backbar"><a class="icon-btn" href="${loggedOut ? '#start' : '#profil'}" aria-label="Zurück">${icon('back')}</a><h1>Rechtliches</h1></div>
+      <p class="draft">Entwurf für die Testphase, vom Team zu prüfen. Keine Rechtsberatung.</p>
+      <section><h2>Nutzungsbedingungen</h2><ol>
+        <li>Toolloop vermittelt Mieten von Werkzeug zwischen Privatpersonen. Der Mietvertrag kommt nur zwischen Mieter und Vermieter zustande; Toolloop ist nicht Vertragspartei.</li>
+        <li>Bezahlt wird bei der Übergabe direkt an den Vermieter, bar oder per PayPal. Toolloop zieht kein Geld ein und nimmt in der Testphase keine Gebühr.</li>
+        <li>In der Testphase gibt es keine Versicherung, keinen Schutz und keine Kaution. Schäden klären Mieter und Vermieter direkt miteinander. Die Fotos bei Übergabe und Rückgabe helfen dabei.</li>
+        <li>Vermieter bieten nur Werkzeug an, das ihnen gehört und sicher funktioniert, und legen die Bedienungsanleitung bei, wenn es eine gibt.</li>
+        <li>Mieter gehen sorgfältig mit dem Werkzeug um und bringen es pünktlich und sauber zurück.</li>
+        <li>Mitmachen darf, wer mindestens 18 Jahre alt ist. Pro Person ein Konto.</li>
+        <li>Die Testphase kann jederzeit enden. Wir sagen vorher Bescheid.</li>
+      </ol></section>
+      <section><h2>Datenschutz</h2>
+        <p>Wir speichern, was du angibst: Name, E-Mail, Stadtteil, Inserate mit Fotos, Buchungen, Nachrichten und Bewertungen. Dein Passwort speichern wir nur verschlüsselt (als Hash). Deine Lage speichern wir nur ungefähr; andere sehen den Stadtteil und eine gerundete Entfernung.</p>
+        <p>Wir zeichnen auf, was in der App passiert (zum Beispiel Suchen, Anfragen, Schutz-Wahl, bestätigte Zahlungen), um im Seminar auszuwerten, ob Toolloop funktioniert. Ausgewertet wird nur in Summen, nicht pro Person. Es gibt keine Werbung und keine Weitergabe an Dritte.</p>
+        <p>Gespeichert wird bei: <span class="todo">[Hosting-Anbieter und Serverstandort, vom Team zu ergänzen]</span>. Schriften lädt die Seite von Google Fonts.</p>
+        <p>Du kannst jederzeit Auskunft oder die Löschung deines Kontos verlangen: <span class="todo">[Kontakt-E-Mail, vom Team zu ergänzen]</span>. Nach dem Ende der Testphase löschen wir alle Konten.</p>
+      </section>
+      <section><h2>Impressum</h2>
+        <p>Studentisches Projekt im Integrationsseminar „40Days2Biz“ der DHBW Stuttgart.</p>
+        <p>Verantwortlich: <span class="todo">[Namen und Anschrift, vom Team zu ergänzen]</span><br>Kontakt: <span class="todo">[E-Mail, vom Team zu ergänzen]</span></p>
+      </section>
+    </div>`;
+  }
+
   // ---------- Demo-Login (nur mit Server) ----------
   async function screenLogin() {
     $app.innerHTML = `<div class="screen login">
-      <div class="login-head"><span class="brand-word">Tool<span>loop</span></span>
+      <div class="login-head"><a class="icon-btn" href="#start" aria-label="Zurück zur Startseite">${icon('back')}</a><span class="brand-word">Tool<span>loop</span></span>
         <h1>Als wer möchtest du die Demo testen?</h1>
         <p class="hint">Alle Personen sind Testdaten. Du brauchst kein Passwort. Öffne die App in einem zweiten Fenster als andere Person, dann siehst du Anfragen und Nachrichten von beiden Seiten.</p></div>
       <ul class="login-list" id="ll"><li class="hint">Lade Testpersonen …</li></ul></div>`;
@@ -1058,15 +1228,21 @@
 
   let currentRoute = null;
   function render() {
-    let [route, a, b] = (location.hash.replace(/^#/, '') || 'suche').split('-');
-    if (S.mode === 'login') route = 'login';
-    else if (route === 'login') route = 'suche';
+    let [route, a, b] = (location.hash.replace(/^#/, '') || (S.mode === 'login' ? 'start' : 'suche')).split('-');
+    const PUBLIC = ['start', 'registrieren', 'anmelden', 'demo', 'login', 'rechtliches'];
+    if (S.mode === 'login') { if (!PUBLIC.includes(route)) route = 'start'; if (route === 'login') route = CFG.demoLogin ? 'demo' : 'start'; }
+    else if (PUBLIC.includes(route) && route !== 'rechtliches') route = 'suche';
+    document.body.dataset.auth = S.mode === 'login' ? 'out' : 'in';
     currentRoute = route;
     const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil' }[route] || route;
     document.body.dataset.route = route;
     renderNav(navKey);
     switch (route) {
-      case 'login': screenLogin(); break;
+      case 'start': screenStart(); break;
+      case 'registrieren': screenRegister(a); break;
+      case 'anmelden': screenSignin(); break;
+      case 'demo': if (CFG.demoLogin) screenLogin(); else screenStart(); break;
+      case 'rechtliches': screenLegal(); break;
       case 'suche': screenSearch(); break;
       case 'tool': screenTool(a); break;
       case 'buchen': screenBook(a); break;
@@ -1090,7 +1266,7 @@
   // Neue Daten vom Server (andere haben etwas geändert): neu zeichnen, ohne Eingaben zu verlieren
   window.addEventListener('store:changed', () => {
     if (document.getElementById('dlg').open) return;
-    if (['einstellen', 'buchen'].includes(currentRoute)) { renderNav(currentRoute === 'buchen' ? 'suche' : currentRoute); return; }
+    if (['einstellen', 'buchen', 'registrieren', 'anmelden'].includes(currentRoute)) { renderNav(currentRoute === 'buchen' ? 'suche' : currentRoute); return; }
     const el = document.activeElement;
     const keep = el && el.id && 'value' in el ? { id: el.id, value: el.value, pos: el.selectionStart } : null;
     const y = window.scrollY;
@@ -1103,7 +1279,8 @@
   });
   window.addEventListener('store:error', (e) => toast(e.detail));
 
-  S.ready.then(() => {
+  S.ready.then(async () => {
+    if (S.mode !== 'local') CFG = await S.config();
     if (S.mode !== 'login') S.log('app_opened', { mode: S.mode });
     render();
   });

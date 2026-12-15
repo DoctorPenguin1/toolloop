@@ -20,6 +20,10 @@ class User(Base):
     x: Mapped[float]
     y: Mapped[float]
     member_since: Mapped[str] = mapped_column(String(10))
+    # Echte Konten (MVP): Testpersonen aus dem Generator haben keine E-Mail
+    email: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    pw_hash: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    terms_at: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)  # Bedingungen bestätigt
 
 
 class Tool(Base):
@@ -54,6 +58,11 @@ class Booking(Base):
     returned: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     history: Mapped[list] = mapped_column(JSON, default=list)  # [{status, at, by}]
     damage: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)  # {by, role, photos, note, amount, refund, at}
+    # MVP: Schutz-Wunsch des Mieters ("mit" | "ohne") und Preis, der dabei angezeigt wurde
+    protection: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    protection_fee: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # MVP: Geld fließt von Hand bei der Übergabe; der Vermieter bestätigt den Eingang {amount, method, at, by}
+    paid: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
 
 
 class Review(Base):
@@ -112,3 +121,11 @@ class Upload(Base):
     mime: Mapped[str] = mapped_column(String(20))
     data: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[str] = mapped_column(String(32))
+
+
+class AuthSession(Base):
+    """Anmeldung eines echten Kontos (Token im Browser, hier nur der Hash)."""
+    __tablename__ = "auth_sessions"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    created_at: Mapped[str] = mapped_column(String(30))
