@@ -37,7 +37,7 @@
   let seq = Date.now();
   const newId = (p) => p + (++seq).toString(36);
 
-  const CLIENT_EVENTS = ['app_opened', 'search', 'tool_viewed', 'user_switched'];
+  const CLIENT_EVENTS = ['app_opened', 'search', 'search_no_result', 'tool_viewed', 'user_switched', 'help_viewed'];
   function log(type, payload) {
     if (remote) { if (CLIENT_EVENTS.includes(type)) push('log', { type, payload: payload || {} }, true); return; }
     db.events.push({ id: newId('e'), ts: new Date().toISOString(), userId: db.currentUserId, type, payload: payload || {} });
@@ -64,7 +64,7 @@
   function search({ query, category, radius }) {
     const q = (query || '').trim().toLowerCase();
     return db.tools
-      .filter((t) => t.ownerId !== db.currentUserId && !t.locked)
+      .filter((t) => t.ownerId !== db.currentUserId && !t.locked && !t.deletedAt && !t.paused)
       .map((t) => ({ tool: t, dist: toolDistance(t) }))
       .filter((r) => r.dist <= radius)
       .filter((r) => !category || r.tool.category === category)
@@ -109,6 +109,8 @@
           const before = new Date(b.start + 'T00:00'); before.setDate(before.getDate() - i); add(before, 'puffer');
         }
       });
+    // vom Vermieter gesperrte Tage (B5)
+    ((tool(toolId) || {}).blockedDates || []).forEach((k) => { if (map.get(k) !== 'belegt') map.set(k, 'gesperrt'); });
     return map;
   }
 
@@ -188,18 +190,19 @@
     const t = Object.assign({ id: newId('t'), ownerId: db.currentUserId, createdAt: iso(new Date()), photos: [] }, data);
     db.tools.push(t);
     log('tool_created', { toolId: t.id, category: t.category, pricePerDay: t.pricePerDay, condition: t.condition, photos: t.photos.length });
-    push('addTool', { id: t.id, title: t.title, category: t.category, condition: t.condition, pricePerDay: t.pricePerDay, description: t.description, photos: t.photos, bufferDays: t.bufferDays });
+    push('addTool', { id: t.id, title: t.title, category: t.category, condition: t.condition, pricePerDay: t.pricePerDay, description: t.description, photos: t.photos, bufferDays: t.bufferDays, deposit: t.deposit || 0 });
     return t;
   }
 
   const fmt = (s) => new Date(s + 'T00:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'short' });
 
-  function requestBooking(toolId, start, end, message) {
+  function requestBooking(toolId, start, end, message, protection) {
     const t = tool(toolId);
     const days = Math.round((new Date(end + 'T00:00') - new Date(start + 'T00:00')) / 864e5) + 1;
     const b = {
       id: newId('b'), toolId, renterId: db.currentUserId, ownerId: t.ownerId,
       start, end, days, total: days * t.pricePerDay, status: 'angefragt', message: message || '', createdAt: iso(new Date()),
+      protection: protection || null,
     };
     db.bookings.push(b);
     // Anfrage erscheint auch im Chat
@@ -207,8 +210,8 @@
     muteMessages = true; // der Server legt die Nachricht zur Anfrage selbst an
     if (message) sendMessage(toolId, t.ownerId, message);
     muteMessages = false;
-    log('booking_requested', { bookingId: b.id, toolId, days, total: b.total });
-    push('requestBooking', { id: b.id, toolId, start, end, message: message || '' });
+    log('booking_requested', { bookingId: b.id, toolId, days, total: b.total, protection: protection || null });
+    push('requestBooking', { id: b.id, toolId, start, end, message: message || '', protection: protection || null });
     return b;
   }
 
@@ -322,6 +325,13 @@
     return r;
   }
 
+  // MVP: Geld fließt von Hand bei der Übergabe, der Vermieter bestätigt den Eingang
+  function confirmPayment(id, amount, method) {
+    const b = booking(id);
+    b.paid = { amount, method, at: new Date().toISOString(), by: db.currentUserId };
+    log('payment_confirmed', { bookingId: id, amount, total: b.total, method, matchesTotal: amount === b.total });
+    push('confirmPayment', { id, amount, method });
+  }
   const hasReviewed = (bookingId) => db.reviews.some((r) => r.bookingId === bookingId && r.fromId === db.currentUserId);
 
   function exportJSON() {
@@ -339,24 +349,33 @@
 
   // ---- Server-Modus ----
   const USER_KEY = 'toolloop.demoUser';
-  let remote = null; // { user, rev }
+  const TOKEN_KEY = 'toolloop.token';
+  let remote = null; // { user, token, rev }
+  const store = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { /* egal */ } };
   let queue = Promise.resolve();
 
   function api(path, opts) {
-    const headers = Object.assign({ 'Content-Type': 'application/json' }, remote && remote.user ? { 'X-Demo-User': remote.user } : {});
+    const auth = remote && remote.token ? { Authorization: 'Bearer ' + remote.token } : remote && remote.user ? { 'X-Demo-User': remote.user } : {};
+    const headers = Object.assign({ 'Content-Type': 'application/json' }, auth);
     return fetch(path, Object.assign({ cache: 'no-store' }, opts, { headers }));
   }
   const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
 
   // Aktuellen Stand vom Server holen; true, wenn sich etwas geändert hat
   async function pull(force) {
-    if (!remote || !remote.user) return false;
+    if (!remote || !(remote.user || remote.token)) return false;
     const res = await api('/api/state' + (!force && remote.rev ? '?since=' + remote.rev : ''));
-    if (res.status === 401) { logout(); emit('store:changed'); return false; }
+    if (res.status === 401) {
+      const err = await res.json().catch(() => ({}));
+      logout(); emit('store:changed');
+      if (/gesperrt/.test(err.detail || '')) emit('store:error', err.detail);
+      return false;
+    }
     if (!res.ok) return false;
     const data = await res.json();
     if (data.unchanged) return false;
     remote.rev = data.rev;
+    remote.user = data.currentUserId;
     db = data;
     emit('store:changed');
     return true;
@@ -390,9 +409,68 @@
   }
   function logout() {
     if (!remote) return;
-    remote.user = null; remote.rev = null;
-    try { localStorage.removeItem(USER_KEY); } catch (e) { /* egal */ }
+    if (remote.token) fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + remote.token } }).catch(() => {});
+    remote.user = null; remote.token = null; remote.rev = null;
+    store(USER_KEY, null); store(TOKEN_KEY, null);
   }
+  // Echte Konten (MVP): registrieren und anmelden; Fehlertext vom Server oder null
+  async function auth(kind, body) {
+    let res;
+    try { res = await fetch('/api/auth/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+    catch (e) { return 'Keine Verbindung zum Server.'; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return data.detail || 'Das hat nicht geklappt.';
+    remote.token = data.token; remote.user = data.userId; remote.rev = null;
+    store(TOKEN_KEY, data.token); store(USER_KEY, null);
+    await pull(true);
+    return null;
+  }
+  const register = (body) => auth('register', body);
+  // Aktion mit Antwort abwarten (für Vertrag, Kaution, Verlust): null oder Fehlertext
+  function act(action, payload) {
+    if (!remote) return Promise.resolve('Das geht nur mit dem Toolloop-Server.');
+    let result = null;
+    queue = queue.then(async () => {
+      try {
+        const res = await api('/api/actions/' + action, { method: 'POST', body: JSON.stringify(payload) });
+        if (!res.ok) { const err = await res.json().catch(() => ({})); result = err.detail || 'Der Server hat die Änderung abgelehnt.'; }
+      } catch (e) { result = 'Keine Verbindung zum Server.'; }
+      await pull(true);
+    });
+    return queue.then(() => result);
+  }
+  // Konto ohne Anmeldung: bestätigen, Passwort vergessen, neues Passwort (setzt bei Erfolg die Anmeldung)
+  async function account(kind, body) {
+    if (!remote) return { error: 'Das geht nur mit dem Toolloop-Server.' };
+    let res;
+    try { res = await api('/api/auth/' + kind, { method: 'POST', body: JSON.stringify(body || {}) }); }
+    catch (e) { return { error: 'Keine Verbindung zum Server.' }; }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { error: data.detail || 'Das hat nicht geklappt.' };
+    if (data.token) { remote.token = data.token; remote.user = data.userId; remote.rev = null; store(TOKEN_KEY, data.token); store(USER_KEY, null); }
+    if (remote.user || remote.token) await pull(true);
+    return { data };
+  }
+  async function contract(id) {
+    if (!remote) return { error: 'Den Mietvertrag gibt es nur mit dem Toolloop-Server.' };
+    const res = await api('/api/contract/' + encodeURIComponent(id));
+    const data = await res.json().catch(() => ({}));
+    return res.ok ? { data } : { error: data.detail || 'Vertrag nicht gefunden.' };
+  }
+  const signin = (email, password) => auth('login', { email, password });
+  let cfg = null;
+  // fresh: am Server nachfragen statt den gemerkten Stand zu nehmen (Versionsprüfung)
+  async function config(fresh) {
+    if (cfg && !fresh) return cfg;
+    try { const r = await fetch('/api/config', { cache: 'no-store' }); const c = r.ok ? await r.json() : null; if (fresh) return c; cfg = c; } catch (e) { if (fresh) return null; cfg = null; }
+    return cfg || { demoLogin: true, protectionFee: 3, districts: [], payMethods: { bar: 'bar', paypal: 'per PayPal', andere: 'anders' } };
+  }
+  // Zählung auf der Startseite (ohne Anmeldung)
+  function track(type, payload) {
+    if (!remote) return;
+    fetch('/api/track', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type, payload: payload || {} }) }).catch(() => {});
+  }
+  const isReal = () => !!(db && db.currentUserReal);
 
   // Start: Server erreichbar? Dann Servermodus, sonst lokal.
   async function boot() {
@@ -402,14 +480,14 @@
       const info = await h.json();
       if (!info || info.ok !== true || !info.db) throw new Error('kein Toolloop-Server');
     } catch (e) { return 'local'; }
-    let saved = null;
-    try { saved = localStorage.getItem(USER_KEY); } catch (e) { /* egal */ }
-    remote = { user: saved, rev: null };
-    if (saved && await pull(true)) {
+    let saved = null, token = null;
+    try { saved = localStorage.getItem(USER_KEY); token = localStorage.getItem(TOKEN_KEY); } catch (e) { /* egal */ }
+    remote = { user: token ? null : saved, token, rev: null };
+    if ((token || saved) && await pull(true)) {
       setInterval(() => { if (!document.hidden) pull(false); }, 8000);
       return 'server';
     }
-    remote.user = null;
+    remote.user = null; remote.token = null; store(TOKEN_KEY, null);
     setInterval(() => { if (!document.hidden && remote.user) pull(false); }, 8000);
     return 'login';
   }
@@ -419,7 +497,7 @@
 
   window.Store = {
     get db() { return db; }, save, reset, log,
-    ready, users, login, logout, pull, get mode() { return remote ? (remote.user ? 'server' : 'login') : 'local'; },
+    ready, users, login, logout, pull, register, signin, config, track, isReal, confirmPayment, act, account, contract, get mode() { return remote ? (remote.user ? 'server' : 'login') : 'local'; },
     me, user, tool, booking, toolDistance, ratingFor, ratingForTool, search, blockedDays,
     FLOW, isLate, bufferOf, setBuffer, documentHandover,
     lateInfo, maxExtensionEnd, extendBooking, refundFor, reportDamage, unlockTool, LATE_FEE_FACTOR,

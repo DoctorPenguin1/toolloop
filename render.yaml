@@ -3,11 +3,12 @@
 # (Verbindungs-URL aus Neon einfügen). Zugangsdaten nie hier eintragen.
 services:
   - type: web
-    name: toolloop
+    # Eigener Dienst für den Seminartest, getrennt von der Fassung aus `main` (E14)
+    name: toolloop-mvp
     runtime: python
     plan: free
     region: frankfurt
-    branch: main
+    branch: mvp-seminar
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
@@ -23,3 +24,24 @@ services:
         value: "0"
       - key: DEMO_PHOTOS
         value: "0"
+      # MVP mit echten Nutzern: keine Testpersonen, keine erfundenen Daten
+      - key: DEMO_LOGIN
+        value: "0"
+      - key: DEMO_DATA
+        value: "0"
+      # Schlüssel für /api/stats?token=… selbst in Render eintragen, nie hier
+      - key: STATS_TOKEN
+        sync: false
+      # Schlüssel für den Entwicklerbereich /admin, selbst in Render eintragen, nie hier
+      - key: ADMIN_TOKEN
+        sync: false
+      # Adresse der App für Links in Mails, z. B. https://toolloop.onrender.com
+      - key: APP_URL
+        sync: false
+      # Mailversand über Brevo (kostenlos): API-Schlüssel und bei Brevo bestätigte Absenderadresse
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: MAIL_FROM_NAME
+        value: Toolloop

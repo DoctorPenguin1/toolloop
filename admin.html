@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Toolloop · Entwicklerbereich</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Space+Grotesk:wght@500;700&display=swap">
+  <link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+  <header class="top">
+    <span class="brand">Tool<span>loop</span> <small>Entwicklerbereich</small></span>
+    <nav id="tabs" aria-label="Bereiche">
+      <button data-tab="uebersicht" aria-current="page">Übersicht</button>
+      <button data-tab="faelle">Fälle <b id="ncases"></b></button>
+      <button data-tab="nutzer">Nutzer</button>
+      <button data-tab="buchungen">Buchungen</button>
+      <button data-tab="mails">Mails</button>
+    </nav>
+    <a class="toapp" href="/">Zur App</a>
+  </header>
+  <main id="main"><p class="muted">Lade …</p></main>
+  <dialog id="dlg"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="js/admin.js"></script>
+</body>
+</html>
