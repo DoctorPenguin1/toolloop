@@ -24,6 +24,16 @@ class User(Base):
     email: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
     pw_hash: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     terms_at: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)  # Bedingungen bestätigt
+    # Echte Registrierung (M3, M4): voller Name nur für den Mietvertrag, E-Mail-Bestätigung, Passwort zurücksetzen
+    full_name: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    email_verified_at: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    verify_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    verify_sent_at: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    reset_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    reset_expires: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    # Sperre durch das Team (A7), z. B. nach Nichtrückgabe
+    blocked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    blocked_reason: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
 
 
 class Tool(Base):
@@ -38,6 +48,7 @@ class Tool(Base):
     photos: Mapped[list] = mapped_column(JSON, default=list)  # URLs
     buffer_days: Mapped[int] = mapped_column(Integer, default=1)
     locked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)  # gesperrt nach Schadensmeldung
+    deposit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # Kaution in Euro (S2), geht direkt an den Vermieter
     created_at: Mapped[str] = mapped_column(String(10))
 
 
@@ -63,6 +74,15 @@ class Booking(Base):
     protection_fee: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # MVP: Geld fließt von Hand bei der Übergabe; der Vermieter bestätigt den Eingang {amount, method, at, by}
     paid: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Kaution von Hand (S2, E15): Betrag bei der Anfrage; {received:{at,by}, returned:{at,by,kept,reason}, disputed:{at,by,note}}
+    deposit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    deposit_state: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Mietvertrag (V4, E16): {version, text, hash, owner:{at}, renter:{at,hash}, addenda:[...]}
+    contract: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Nichtrückgabe, Verlust, Diebstahl (S3, E15): {by, role, kind, note, policeRef, photos, at}
+    loss: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    # Notizen und Entscheidungen des Teams (A7): [{at, decision, note}]
+    admin: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
 
 
 class Review(Base):
@@ -129,3 +149,17 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[str] = mapped_column(String(30))
+
+
+class Mail(Base):
+    """Ausgang aller Mails (A7): versendet, fehlgeschlagen oder nur simuliert (ohne Mail-Schlüssel)."""
+    __tablename__ = "mails"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    created_at: Mapped[str] = mapped_column(String(30), index=True)
+    user_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    to_addr: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(30))
+    subject: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20))  # gesendet | fehler | simuliert
+    error: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)

@@ -15,6 +15,9 @@ Umgebungsvariablen (alle optional):
   DEMO_DATA        "0": beim ersten Start keine erfundenen Testdaten anlegen (MVP mit echten Nutzern)
   STATS_TOKEN      Schlüssel für /api/stats (Kennzahlen für die Auswertung); ohne Angabe nur, wenn ALLOW_EXPORT an ist
   PROTECTION_FEE   angezeigter Preis für den Schutz je Miete in Euro (Platzhalter, Standard 3)
+  APP_URL          öffentliche Adresse für Links in Mails, z. B. https://toolloop-xyz.onrender.com
+  ADMIN_TOKEN      Schlüssel für den Entwicklerbereich /admin; ohne Angabe nur lokal (wenn ALLOW_EXPORT an ist)
+  BREVO_API_KEY, MAIL_FROM, SMTP_*   Mailversand, siehe backend/mailer.py
 
 MVP (Seminar 40Days2Biz, Branch mvp-seminar): echte Konten mit E-Mail und Passwort, Startseite,
 Schutz-Wunsch bei der Buchung (wird nur gemessen, nicht verkauft) und Bezahlung von Hand bei der
@@ -34,15 +37,16 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import delete, func, select, inspect, text
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, func, or_, select, inspect, text
+from sqlalchemy.orm import Session, aliased
 
+from . import mailer
 from . import seed as seedmod
 from .db import DATABASE_URL, IS_SQLITE, ROOT, UPLOAD_DIR, Base, SessionLocal, engine
-from .models import AuthSession, Booking, Event, Favorite, Message, Read, Review, Tool, Upload, User
+from .models import AuthSession, Booking, Event, Favorite, Mail, Message, Read, Review, Tool, Upload, User
 
 ALLOW_RESET = os.environ.get("ALLOW_RESET", "1") != "0"
 ALLOW_EXPORT = os.environ.get("ALLOW_EXPORT", "1") != "0"
@@ -59,9 +63,9 @@ EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,100}\.[^@\s]{2,20}$")
 
 FLOW = ["angefragt", "bestaetigt", "uebergabe", "laeuft", "rueckgabe", "abgeschlossen"]
 ACTIVE = ["bestaetigt", "uebergabe", "laeuft", "rueckgabe"]
-CLIENT_EVENTS = {"app_opened", "search", "search_no_result", "tool_viewed", "user_switched"}
+CLIENT_EVENTS = {"app_opened", "search", "search_no_result", "tool_viewed", "user_switched", "help_viewed"}
 # Ereignisse ohne Anmeldung (Startseite), nur Zählung
-ANON_EVENTS = {"landing_viewed", "landing_cta", "signup_started", "legal_viewed"}
+ANON_EVENTS = {"landing_viewed", "landing_cta", "signup_started", "legal_viewed", "help_viewed"}
 MONTHS = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."]
 STATUS_TEXT = {
     "bestaetigt": "Anfrage bestätigt", "abgelehnt": "Anfrage abgelehnt", "storniert": "Anfrage zurückgezogen",
@@ -69,11 +73,19 @@ STATUS_TEXT = {
     "rueckgabe": "Rückgabe dokumentiert, bitte bestätigen", "abgeschlossen": "Rückgabe bestätigt, Miete abgeschlossen",
     "schaden": "Schaden gemeldet, Werkzeug gesperrt", "streitfall": "Streitfall eröffnet, Toolloop prüft Fotos und Chat",
     "schaden>abgeschlossen": "Schadensfall abgeschlossen",
+    "verlust": "Verlust gemeldet, Werkzeug gesperrt", "verlust>abgeschlossen": "Verlustfall abgeschlossen",
 }
 # Platzhalter laut CLAUDE.md, vom Team noch festzulegen
 LATE_FEE_FACTOR = 1.5
 MAX_EXTENSION_DAYS = 14
 ID_RE = re.compile(r"^[a-z][a-z0-9]{2,40}$")
+APP_URL = os.environ.get("APP_URL", "").rstrip("/")
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "")
+CONTRACT_VERSION = "V1 (15.12.2026)"
+DEPOSIT_MAX = 2000
+VERIFY_HOURS = 48
+RESET_HOURS = 2
+CASE_STATUS = ["schaden", "streitfall", "verlust"]
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 app = FastAPI(title="Toolloop", docs_url="/api/docs", openapi_url="/api/openapi.json")
@@ -82,14 +94,24 @@ app = FastAPI(title="Toolloop", docs_url="/api/docs", openapi_url="/api/openapi.
 @app.middleware("http")
 async def revalidate_frontend(request, call_next):
     """HTML, CSS und JS bei jedem Aufruf prüfen lassen, damit neue Versionen sofort ankommen."""
+    global _base_url
+    _base_url = str(request.base_url).rstrip("/")
     response = await call_next(request)
     p = request.url.path
     if p == "/" or p.startswith(("/css/", "/js/")) or p == "/manifest.webmanifest":
         response.headers["Cache-Control"] = "no-cache"
     return response
 
+def frontend_version() -> str:
+    """Stand von Seite, Skripten und Gestaltung. Ändert er sich, bietet die offene App „Neu laden“ an,
+    damit niemand mit einer veralteten Seite gegen den neuen Server arbeitet."""
+    files = [ROOT / "index.html", *(ROOT / "js").glob("*.js"), *(ROOT / "css").glob("*.css")]
+    return format(int(max(f.stat().st_mtime for f in files if f.exists())), "x")
+
+
 # Änderungszähler: das Frontend fragt regelmäßig nach und lädt nur bei Änderungen neu
 _rev = int(time.time() * 1000)
+_base_url = "http://localhost:8000"  # Ersatz für APP_URL: Adresse des letzten Aufrufs
 
 
 def bump():
@@ -156,7 +178,40 @@ def current_user(db: Session = Depends(get_db), x_demo_user: Optional[str] = Hea
             user = None  # echte Konten nie über den Demo-Kopf
     if not user:
         fail("Bitte melde dich an.", 401)
+    if user.blocked:
+        fail("Dein Konto ist gesperrt. Bitte wende dich an das Toolloop-Team (Kontakt im Impressum).", 401)
     return user
+
+
+def require_verified(me: User):
+    """Echte Konten dürfen erst nach der Bestätigung der E-Mail anfragen, einstellen und schreiben (M3)."""
+    if me.email and not me.email_verified_at:
+        fail("Bitte bestätige zuerst deine E-Mail-Adresse. Den Link haben wir dir geschickt.", 403)
+
+
+def link(path: str) -> str:
+    return (APP_URL or _base_url) + "/" + path
+
+
+def send_mail(db: Session, to_user: User, kind: str, subject: str, text_: str,
+              path: Optional[str] = None, button: Optional[str] = None, to_addr: Optional[str] = None) -> str:
+    return mailer.send(db, Mail, now_iso(), to_addr or to_user.email, kind, subject, text_,
+                       link(path) if path else None, button, to_user.id)
+
+
+def notify(db: Session, to_user: User, kind: str, subject: str, text_: str, path: str = "#buchungen-mieten"):
+    """Benachrichtigung per Mail, nur an echte, bestätigte Konten."""
+    if to_user and to_user.email and to_user.email_verified_at and not to_user.blocked:
+        send_mail(db, to_user, kind, subject, f"Hallo {to_user.name},\n\n{text_}", path, "In Toolloop ansehen")
+
+
+def hours_from_now(h: int) -> str:
+    return seedmod.utc_iso(datetime.now(timezone.utc) + timedelta(hours=h))
+
+
+def deposit_default(price: int) -> int:
+    """Platzhalter für Testdaten: fünffacher Tagespreis, auf 10 € gerundet (vom Team festzulegen)."""
+    return max(10, int(round(price * 5 / 10.0)) * 10)
 
 
 def log(db: Session, user_id: Optional[str], type_: str, payload: Optional[dict] = None):
@@ -262,12 +317,14 @@ def camel(row, fields):
 USER_F = [("id", "id"), ("name", "name"), ("district", "district"), ("memberSince", "member_since")]
 TOOL_F = [("id", "id"), ("ownerId", "owner_id"), ("title", "title"), ("category", "category"),
           ("condition", "condition"), ("pricePerDay", "price_per_day"), ("description", "description"),
-          ("photos", "photos"), ("bufferDays", "buffer_days"), ("createdAt", "created_at"), ("locked", "locked")]
+          ("photos", "photos"), ("bufferDays", "buffer_days"), ("createdAt", "created_at"), ("locked", "locked"),
+          ("deposit", "deposit")]
 BOOKING_F = [("id", "id"), ("toolId", "tool_id"), ("renterId", "renter_id"), ("ownerId", "owner_id"),
              ("start", "start"), ("end", "end"), ("days", "days"), ("total", "total"), ("status", "status"),
              ("message", "message"), ("createdAt", "created_at"), ("handover", "handover"),
              ("returned", "returned"), ("history", "history"), ("damage", "damage"),
-             ("protection", "protection"), ("protectionFee", "protection_fee"), ("paid", "paid")]
+             ("protection", "protection"), ("protectionFee", "protection_fee"), ("paid", "paid"),
+             ("deposit", "deposit"), ("depositState", "deposit_state"), ("loss", "loss"), ("admin", "admin")]
 REVIEW_F = [("id", "id"), ("bookingId", "booking_id"), ("fromId", "from_id"), ("toId", "to_id"),
             ("toolId", "tool_id"), ("role", "role"), ("stars", "stars"), ("text", "text"), ("createdAt", "created_at")]
 MESSAGE_F = [("id", "id"), ("toolId", "tool_id"), ("fromId", "from_id"), ("toId", "to_id"),
@@ -287,6 +344,10 @@ def snapshot(db: Session, me: User) -> dict:
         if me.id in (b.renter_id, b.owner_id):
             d = camel(b, BOOKING_F)
             d = {k: v for k, v in d.items() if v is not None}
+            if b.contract:  # Vertragstext nur über /api/contract, hier nur der Stand der Zustimmung
+                c = b.contract
+                d["contract"] = {"version": c.get("version"), "owner": c.get("owner"), "renter": c.get("renter"),
+                                 "addenda": len(c.get("addenda") or [])}
         else:
             # fremde Buchungen nur so weit, wie Kalender und Statistik sie brauchen
             d = {"id": b.id, "toolId": b.tool_id, "ownerId": b.owner_id, "renterId": "",
@@ -300,6 +361,8 @@ def snapshot(db: Session, me: User) -> dict:
     reads = {r.conv_key: r.ts for r in db.scalars(select(Read).where(Read.user_id == me.id))}
     return {
         "rev": _rev, "today": today_iso(), "currentUserId": me.id, "currentUserReal": bool(me.email),
+        "account": {"email": me.email, "fullName": me.full_name, "verified": bool(me.email_verified_at or not me.email),
+                    "verifySentAt": me.verify_sent_at, "mailMode": mailer.mode()},
         "users": users,
         "tools": [camel(t, TOOL_F) for t in db.scalars(select(Tool))],
         "bookings": bookings,
@@ -321,7 +384,7 @@ def load_seed(db: Session):
     for t in data["tools"]:
         db.add(Tool(id=t["id"], owner_id=t["ownerId"], title=t["title"], category=t["category"], condition=t["condition"],
                     price_per_day=t["pricePerDay"], description=t["description"], photos=[], buffer_days=t["bufferDays"],
-                    created_at=t["createdAt"]))
+                    created_at=t["createdAt"], deposit=deposit_default(t["pricePerDay"])))
     db.flush()
     for b in data["bookings"]:
         db.add(Booking(id=b["id"], tool_id=b["toolId"], renter_id=b["renterId"], owner_id=b["ownerId"], start=b["start"],
@@ -359,6 +422,15 @@ def startup():
     with SessionLocal() as db:
         if DEMO_DATA and not db.scalar(select(func.count()).select_from(User)):
             load_seed(db)
+        # Testdaten aus älteren Versionen: Kaution als Platzhalter nachtragen (nur Testpersonen)
+        changed = False
+        for t in db.scalars(select(Tool).where(Tool.deposit.is_(None))):
+            owner = db.get(User, t.owner_id)
+            if owner and not owner.email:
+                t.deposit = deposit_default(t.price_per_day)
+                changed = True
+        if changed:
+            db.commit()
 
 
 # ---------------------------------------------------------------- API
@@ -379,7 +451,8 @@ def users(db: Session = Depends(get_db)):
 
 @app.get("/api/config")
 def config():
-    return {"demoLogin": DEMO_LOGIN, "protectionFee": PROTECTION_FEE,
+    return {"appVersion": frontend_version(), "demoLogin": DEMO_LOGIN, "protectionFee": PROTECTION_FEE, "depositMax": DEPOSIT_MAX,
+            "lateFeeFactor": LATE_FEE_FACTOR, "contractVersion": CONTRACT_VERSION,
             "districts": [d[0] for d in seedmod.DISTRICTS], "payMethods": PAY_METHODS}
 
 
@@ -392,12 +465,17 @@ def new_session(db: Session, user: User) -> str:
 @app.post("/api/auth/register")
 def register(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
     name = " ".join(str(body.get("name") or "").split())[:40]
+    if "fullName" not in body:
+        fail("Die Seite ist nicht mehr aktuell. Bitte lade sie neu (Taste F5 oder Seite neu laden) und versuch es noch einmal.", 409)
+    full_name = " ".join(str(body.get("fullName") or "").split())[:80]
     email = str(body.get("email") or "").strip().lower()
     pw = str(body.get("password") or "")
     district = body.get("district")
     coords = {d[0]: (d[1], d[2]) for d in seedmod.DISTRICTS}
     if len(name) < 2:
         fail("Bitte gib einen Namen an, z. B. Vorname und ersten Buchstaben des Nachnamens.")
+    if len(full_name) < 5 or " " not in full_name:
+        fail("Bitte gib deinen Vor- und Nachnamen an. Er steht nur im Mietvertrag.")
     if not EMAIL_RE.match(email):
         fail("Bitte gib eine gültige E-Mail-Adresse an.")
     if len(pw) < 8:
@@ -412,11 +490,93 @@ def register(body: dict = Body(default_factory=dict), db: Session = Depends(get_
     # Lage nur ungefähr: Stadtteil plus Zufall, keine Adresse
     u = User(id="u" + uuid.uuid4().hex[:12], name=name, district=district,
              x=round(x + random.uniform(-0.6, 0.6), 2), y=round(y + random.uniform(-0.6, 0.6), 2),
-             member_since=today_iso(), email=email, pw_hash=hash_pw(pw), terms_at=now_iso())
+             member_since=today_iso(), email=email, pw_hash=hash_pw(pw), terms_at=now_iso(), full_name=full_name)
     db.add(u)
     db.flush()
     token = new_session(db, u)
+    status = send_verify_mail(db, u)
     log(db, u.id, "account_created", {"district": district, "intent": body.get("intent") if body.get("intent") in ("mieten", "vermieten") else None})
+    db.commit()
+    bump()
+    return {"token": token, "userId": u.id, "mail": status}
+
+
+def send_verify_mail(db: Session, u: User) -> str:
+    raw = secrets.token_hex(24)
+    u.verify_hash = token_hash(raw)
+    u.verify_sent_at = now_iso()
+    return send_mail(db, u, "bestaetigung", "Bitte bestätige deine E-Mail für Toolloop",
+                     f"Hallo {u.name},\n\nschön, dass du bei Toolloop mitmachst. Bitte bestätige deine E-Mail-Adresse. "
+                     f"Erst dann kannst du Werkzeug anfragen, einstellen und Nachrichten schreiben.\n\n"
+                     f"Der Link gilt {VERIFY_HOURS} Stunden. Hast du dich nicht registriert, ignoriere diese Mail einfach.",
+                     f"#bestaetigen-{raw}", "E-Mail bestätigen")
+
+
+@app.post("/api/auth/verify")
+def verify(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
+    raw = str(body.get("token") or "")
+    u = db.scalar(select(User).where(User.verify_hash == token_hash(raw))) if re.fullmatch(r"[a-f0-9]{48}", raw) else None
+    if not u:
+        fail("Dieser Link ist ungültig oder wurde schon benutzt. Melde dich an und fordere einen neuen an.", 404)
+    if (u.verify_sent_at or "") < seedmod.utc_iso(datetime.now(timezone.utc) - timedelta(hours=VERIFY_HOURS)):
+        fail("Dieser Link ist abgelaufen. Melde dich an und fordere einen neuen an.", 410)
+    u.email_verified_at = now_iso()
+    u.verify_hash = None
+    log(db, u.id, "email_verified", {})
+    db.commit()
+    bump()
+    return {"ok": True, "name": u.name}
+
+
+@app.post("/api/auth/resend")
+def resend(db: Session = Depends(get_db), me: User = Depends(current_user)):
+    if not me.email or me.email_verified_at:
+        return {"ok": True, "already": True}
+    if me.verify_sent_at and me.verify_sent_at > seedmod.utc_iso(datetime.now(timezone.utc) - timedelta(seconds=60)):
+        fail("Bitte warte eine Minute, bevor du den Link noch einmal anforderst.", 429)
+    status = send_verify_mail(db, me)
+    log(db, me.id, "verify_mail_resent", {"status": status})
+    db.commit()
+    return {"ok": True, "mail": status}
+
+
+@app.post("/api/auth/forgot")
+def forgot(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
+    """Antwortet immer gleich, damit niemand herausfinden kann, welche Adressen ein Konto haben."""
+    email = str(body.get("email") or "").strip().lower()
+    u = db.scalar(select(User).where(User.email == email)) if EMAIL_RE.match(email) else None
+    if u and not u.blocked:
+        raw = secrets.token_hex(24)
+        u.reset_hash = token_hash(raw)
+        u.reset_expires = hours_from_now(RESET_HOURS)
+        send_mail(db, u, "passwort", "Neues Passwort für Toolloop",
+                  f"Hallo {u.name},\n\ndu hast ein neues Passwort angefordert. Der Link gilt {RESET_HOURS} Stunden. "
+                  f"Warst du das nicht, ignoriere diese Mail; dein Passwort bleibt dann unverändert.",
+                  f"#passwort-{raw}", "Neues Passwort festlegen")
+        log(db, u.id, "password_reset_requested", {})
+    else:
+        log(db, None, "password_reset_requested", {"known": False})
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/auth/reset")
+def reset_password(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)):
+    raw = str(body.get("token") or "")
+    pw = str(body.get("password") or "")
+    u = db.scalar(select(User).where(User.reset_hash == token_hash(raw))) if re.fullmatch(r"[a-f0-9]{48}", raw) else None
+    if not u or (u.reset_expires or "") < now_iso():
+        fail("Dieser Link ist ungültig oder abgelaufen. Fordere einen neuen an.", 410)
+    if len(pw) < 8:
+        fail("Das Passwort braucht mindestens 8 Zeichen.")
+    u.pw_hash = hash_pw(pw)
+    u.reset_hash = None
+    u.reset_expires = None
+    if not u.email_verified_at:
+        u.email_verified_at = now_iso()  # der Link kam per Mail an, die Adresse ist damit bestätigt
+    db.execute(delete(AuthSession).where(AuthSession.user_id == u.id))  # überall abmelden
+    token = new_session(db, u)
+    log(db, u.id, "password_reset", {})
     db.commit()
     bump()
     return {"token": token, "userId": u.id}
@@ -428,6 +588,8 @@ def login(body: dict = Body(default_factory=dict), db: Session = Depends(get_db)
     u = db.scalar(select(User).where(User.email == email)) if email else None
     if not u or not check_pw(str(body.get("password") or ""), u.pw_hash):
         fail("E-Mail oder Passwort stimmt nicht.", 401)
+    if u.blocked:
+        fail("Dein Konto ist gesperrt. Bitte wende dich an das Toolloop-Team (Kontakt im Impressum).", 403)
     token = new_session(db, u)
     log(db, u.id, "logged_in", {})
     db.commit()
@@ -534,6 +696,7 @@ def a_send_message(db, me, body):
     t = _tool(db, body.get("toolId"))
     to = db.get(User, body.get("toId") or "")
     text = (body.get("text") or "").strip()
+    require_verified(me)
     if not to or to.id == me.id or t.owner_id not in (me.id, to.id):
         fail("Diese Unterhaltung gibt es nicht.")
     if not 1 <= len(text) <= 1000:
@@ -555,7 +718,16 @@ def a_mark_read(db, me, body):
         db.add(Read(user_id=me.id, conv_key=key, ts=now_iso()))
 
 
+def check_deposit(v) -> int:
+    if v is None or v == "":
+        return 0
+    if not isinstance(v, int) or not 0 <= v <= DEPOSIT_MAX:
+        fail(f"Die Kaution muss zwischen 0 und {DEPOSIT_MAX} € liegen.")
+    return v
+
+
 def a_add_tool(db, me, body):
+    require_verified(me)
     title = (body.get("title") or "").strip()
     price = body.get("pricePerDay")
     if len(title) < 3 or len(title) > 60:
@@ -569,13 +741,14 @@ def a_add_tool(db, me, body):
     buf = body.get("bufferDays", 1)
     if buf not in (0, 1, 2, 3):
         fail("Puffer muss zwischen 0 und 3 Tagen liegen.")
+    deposit = check_deposit(body.get("deposit"))
     photos = save_photos(db, body.get("photos") or [])
     t = Tool(id=new_id("t", body.get("id"), Tool, db), owner_id=me.id, title=title, category=body["category"],
              condition=body["condition"], price_per_day=price, description=(body.get("description") or "")[:400],
-             photos=photos, buffer_days=buf, created_at=today_iso())
+             photos=photos, buffer_days=buf, created_at=today_iso(), deposit=deposit)
     db.add(t)
     log(db, me.id, "tool_created", {"toolId": t.id, "category": t.category, "pricePerDay": price,
-                                    "condition": t.condition, "photos": len(photos), "bufferDays": buf})
+                                    "condition": t.condition, "photos": len(photos), "bufferDays": buf, "deposit": deposit})
     return {"id": t.id}
 
 
@@ -590,13 +763,30 @@ def a_set_buffer(db, me, body):
     t.buffer_days = days
 
 
+def a_set_deposit(db, me, body):
+    t = _tool(db, body.get("toolId"))
+    if t.owner_id != me.id:
+        fail("Nur der Vermieter legt die Kaution fest.", 403)
+    v = check_deposit(body.get("deposit"))
+    log(db, me.id, "tool_deposit_changed", {"toolId": t.id, "from": t.deposit, "to": v})
+    t.deposit = v
+
+
+def open_loss_as_renter(db, user_id: str) -> bool:
+    return bool(db.scalar(select(func.count()).select_from(Booking).where(
+        Booking.renter_id == user_id, Booking.status == "verlust")))
+
+
 def a_request_booking(db, me, body):
+    require_verified(me)
     t = _tool(db, body.get("toolId"))
     start, end = body.get("start") or "", body.get("end") or ""
     if t.owner_id == me.id:
         fail("Das eigene Werkzeug kann man nicht mieten.")
     if t.locked:
         fail("Das Werkzeug ist nach einer Schadensmeldung gesperrt.", 409)
+    if open_loss_as_renter(db, me.id):
+        fail("Solange ein Werkzeug bei dir als nicht zurückgegeben gemeldet ist, kannst du nichts Neues anfragen.", 403)
     if not (DATE_RE.match(start) and DATE_RE.match(end)) or end < start:
         fail("Ungültiger Zeitraum.")
     if start < today_iso():
@@ -611,7 +801,7 @@ def a_request_booking(db, me, body):
     b = Booking(id=new_id("b", body.get("id"), Booking, db), tool_id=t.id, renter_id=me.id, owner_id=t.owner_id,
                 start=start, end=end, days=days, total=days * t.price_per_day, status="angefragt", message=msg,
                 created_at=today_iso(), history=[{"status": "angefragt", "at": now_iso(), "by": me.id}],
-                protection=protection, protection_fee=PROTECTION_FEE if protection else None)
+                protection=protection, protection_fee=PROTECTION_FEE if protection else None, deposit=t.deposit or 0)
     db.add(b)
     db.flush()
     db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=me.id, to_id=t.owner_id,
@@ -621,7 +811,10 @@ def a_request_booking(db, me, body):
         db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=me.id, to_id=t.owner_id,
                        text=msg, ts=now_iso(), kind="text"))
     log(db, me.id, "booking_requested", {"bookingId": b.id, "toolId": t.id, "days": days, "total": b.total,
-                                          "protection": protection, "protectionFee": b.protection_fee})
+                                          "protection": protection, "protectionFee": b.protection_fee, "deposit": b.deposit})
+    notify(db, db.get(User, t.owner_id), "anfrage", f"Neue Anfrage für {t.title}",
+           f"{me.name} möchte „{t.title}“ vom {fmt(start)} bis {fmt(end)} mieten ({b.total} €). "
+           f"Bitte bestätige oder lehne die Anfrage in Toolloop ab.", "#buchungen-vermieten")
     return {"id": b.id}
 
 
@@ -631,6 +824,7 @@ TRANSITIONS = {
     ("angefragt", "storniert"): "renter",
     ("uebergabe", "laeuft"): "renter", ("rueckgabe", "abgeschlossen"): "owner",
     ("schaden", "abgeschlossen"): "owner", ("schaden", "streitfall"): "any",
+    ("verlust", "abgeschlossen"): "owner", ("verlust", "streitfall"): "renter",
 }
 
 
@@ -650,7 +844,29 @@ def a_set_booking_status(db, me, body):
             fail("Das Werkzeug ist gesperrt. Gib es erst wieder frei.", 409)
         if not range_free(blocked_days(db, t, exclude_booking=b.id), b.start, b.end):
             fail("Der Zeitraum ist inzwischen vergeben. Bitte die Anfrage ablehnen.", 409)
+        if body.get("contractAccepted") is not True:
+            fail("Bitte stimme dem Mietvertrag zu.", 400)
+        text_ = contract_text(db, b)
+        b.contract = {"version": CONTRACT_VERSION, "text": text_, "hash": hashlib.sha256(text_.encode()).hexdigest(),
+                      "owner": {"at": now_iso()}, "renter": None, "addenda": []}
+        log(db, me.id, "contract_accepted", {"bookingId": b.id, "role": "vermieter"})
+    if status == "laeuft":
+        if body.get("contractAccepted") is not True:
+            fail("Bitte stimme dem Mietvertrag zu.", 400)
+        c = dict(b.contract or {})
+        if not c.get("text"):  # ältere Buchung ohne Vertrag: Fassung von heute
+            text_ = contract_text(db, b)
+            c = {"version": CONTRACT_VERSION, "text": text_, "hash": hashlib.sha256(text_.encode()).hexdigest(),
+                 "owner": None, "renter": None, "addenda": []}
+        c["renter"] = {"at": now_iso(), "hash": c["hash"]}
+        b.contract = c
+        log(db, me.id, "contract_accepted", {"bookingId": b.id, "role": "mieter"})
     set_status(db, b, me, status)
+    if status == "bestaetigt":
+        t = db.get(Tool, b.tool_id)
+        notify(db, db.get(User, b.renter_id), "bestaetigt", f"Zusage für {t.title}",
+               f"{me.name} hat deine Anfrage für „{t.title}“ vom {fmt(b.start)} bis {fmt(b.end)} bestätigt. "
+               f"Verabredet die Übergabe im Chat. Den Mietvertrag findest du bei der Buchung.", "#buchungen-mieten")
 
 
 def a_document_handover(db, me, body):
@@ -705,20 +921,165 @@ def a_report_damage(db, me, body):
             fail("Bitte den Schaden in Euro beziffern (1 bis 5000).")
     refund = refund_for(b, t.price_per_day) if role == "mieter" else 0
     b.damage = {"by": me.id, "role": role, "photos": photos, "note": note, "amount": amount, "refund": refund, "at": now_iso()}
+    follow = lock_and_cancel(db, t, b, "Schaden")
+    log(db, me.id, "damage_reported", {"bookingId": b.id, "toolId": t.id, "category": t.category, "role": role,
+                                       "amount": amount, "refund": refund, "photos": len(photos),
+                                       "cancelledFollowUps": [f.id for f in follow]})
+    set_status(db, b, me, "schaden")
+    other = db.get(User, b.owner_id if role == "mieter" else b.renter_id)
+    notify(db, other, "schaden", f"{'Defekt' if role == 'mieter' else 'Schaden'} gemeldet: {t.title}",
+           f"{me.name} hat für „{t.title}“ {'einen Defekt' if role == 'mieter' else f'einen Schaden von {amount} €'} gemeldet: "
+           f"„{note}“. Sieh dir die Fotos in Toolloop an. Bist du nicht einverstanden, kannst du widersprechen; "
+           f"dann prüft das Toolloop-Team.", "#buchungen-" + ("vermieten" if role == "mieter" else "mieten"))
+
+
+def lock_and_cancel(db, t: Tool, b: Booking, why: str) -> list:
+    """Werkzeug sperren, Folgemieten kostenlos stornieren und die Folgemieter informieren."""
     t.locked = True
-    # Folgemieter kostenlos stornieren und informieren
     follow = db.scalars(select(Booking).where(Booking.tool_id == t.id, Booking.id != b.id,
                                               Booking.status.in_(["angefragt", "bestaetigt"]))).all()
     for f in follow:
         f.status = "storniert"
         f.history = list(f.history or []) + [{"status": "storniert", "at": now_iso(), "by": t.owner_id, "reason": "werkzeug_gesperrt"}]
         db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=t.owner_id, to_id=f.renter_id,
-                       text=f"Werkzeug nach Schaden gesperrt, deine Miete wurde kostenlos storniert: {fmt(f.start)} – {fmt(f.end)}",
+                       text=f"Werkzeug nach {why} gesperrt, deine Miete wurde kostenlos storniert: {fmt(f.start)} – {fmt(f.end)}",
                        ts=now_iso(), kind="system"))
-    log(db, me.id, "damage_reported", {"bookingId": b.id, "toolId": t.id, "category": t.category, "role": role,
-                                       "amount": amount, "refund": refund, "photos": len(photos),
-                                       "cancelledFollowUps": [f.id for f in follow]})
-    set_status(db, b, me, "schaden")
+    return follow
+
+
+LOSS_KINDS = {"gestohlen": "gestohlen", "verloren": "verloren", "nicht_zurueck": "nicht zurückgegeben"}
+
+
+def a_report_loss(db, me, body):
+    """S3: Mieter meldet Diebstahl oder Verlust; Vermieter meldet, dass das Werkzeug nicht zurückkommt."""
+    b = _booking(db, body.get("id"))
+    t = db.get(Tool, b.tool_id)
+    kind = body.get("kind")
+    if me.id == b.renter_id and b.status in ("uebergabe", "laeuft") and kind in ("gestohlen", "verloren"):
+        role = "mieter"
+    elif me.id == b.owner_id and b.status == "laeuft" and is_late(b) and kind == "nicht_zurueck":
+        role = "vermieter"
+    else:
+        fail("Verlust oder Diebstahl meldet der Mieter während der Miete. Der Vermieter meldet eine Nichtrückgabe, "
+             "wenn die Rückgabe überfällig ist.", 409)
+    note = (body.get("note") or "").strip()[:500]
+    if len(note) < 5:
+        fail("Beschreib kurz, was passiert ist.")
+    police = (body.get("policeRef") or "").strip()[:40]
+    photos = save_photos(db, body.get("photos") or []) if body.get("photos") else []
+    b.loss = {"by": me.id, "role": role, "kind": kind, "note": note, "policeRef": police or None,
+              "photos": photos, "at": now_iso()}
+    follow = lock_and_cancel(db, t, b, "Verlust")
+    log(db, me.id, "loss_reported", {"bookingId": b.id, "toolId": t.id, "category": t.category, "role": role,
+                                     "kind": kind, "police": bool(police), "daysLate": (date.fromisoformat(today_iso()) - date.fromisoformat(b.end)).days,
+                                     "cancelledFollowUps": [f.id for f in follow]})
+    set_status(db, b, me, "verlust")
+    other = db.get(User, b.owner_id if role == "mieter" else b.renter_id)
+    notify(db, other, "verlust", f"Werkzeug {LOSS_KINDS[kind]}: {t.title}",
+           (f"{me.name} meldet, dass „{t.title}“ {LOSS_KINDS[kind]} ist: „{note}“. "
+            + ("Bitte melde dich bei ihr oder ihm im Chat. " if role == "mieter" else
+               "Bitte bring das Werkzeug sofort zurück oder melde dich im Chat. Bis der Fall geklärt ist, kannst du nichts Neues mieten. ")
+            + "Das Toolloop-Team ist informiert."),
+           "#buchungen-" + ("vermieten" if role == "mieter" else "mieten"))
+
+
+def a_deposit(db, me, body):
+    """S2: Kaution von Hand. step = erhalten | zurueck (Vermieter) | widerspruch (Mieter)."""
+    b = _booking(db, body.get("id"))
+    step = body.get("step")
+    st = dict(b.deposit_state or {})
+    if not b.deposit:
+        fail("Für diese Miete ist keine Kaution vereinbart.", 409)
+    if step == "erhalten":
+        if me.id != b.owner_id or b.status not in ACTIVE or st.get("received"):
+            fail("Den Erhalt der Kaution bestätigt der Vermieter einmal, nach der Zusage.", 409)
+        st["received"] = {"at": now_iso(), "by": me.id}
+        system_message(db, b, me.id, f"Kaution erhalten: {b.deposit} €")
+    elif step == "zurueck":
+        if me.id != b.owner_id or not st.get("received") or st.get("returned"):
+            fail("Die Rückzahlung bestätigt der Vermieter einmal, nachdem er die Kaution erhalten hat.", 409)
+        if b.status not in ("rueckgabe", "abgeschlossen", "schaden", "streitfall", "verlust"):
+            fail("Die Kaution geht erst nach der Rückgabe zurück.", 409)
+        kept = body.get("kept", 0)
+        if not isinstance(kept, int) or not 0 <= kept <= b.deposit:
+            fail(f"Einbehalten werden können 0 bis {b.deposit} €.")
+        reason = (body.get("reason") or "").strip()[:300]
+        if kept and len(reason) < 5:
+            fail("Bitte nenn den Grund für den Einbehalt.")
+        st["returned"] = {"at": now_iso(), "by": me.id, "kept": kept, "reason": reason or None}
+        system_message(db, b, me.id, f"Kaution zurückgegeben: {b.deposit - kept} €" + (f", {kept} € einbehalten ({reason})" if kept else ""))
+        if kept:
+            t = db.get(Tool, b.tool_id)
+            notify(db, db.get(User, b.renter_id), "kaution", f"Kaution teilweise einbehalten: {t.title}",
+                   f"{me.name} hat von deiner Kaution {kept} € einbehalten. Grund: „{reason}“. "
+                   f"Bist du nicht einverstanden, widersprich in Toolloop; dann prüft das Toolloop-Team.", "#buchungen-mieten")
+    elif step == "widerspruch":
+        r = st.get("returned") or {}
+        if me.id != b.renter_id or not r.get("kept") or st.get("disputed"):
+            fail("Widersprechen kann der Mieter einmal, wenn Kaution einbehalten wurde.", 409)
+        note = (body.get("note") or "").strip()[:300]
+        if len(note) < 5:
+            fail("Bitte schreib kurz, warum du nicht einverstanden bist.")
+        st["disputed"] = {"at": now_iso(), "by": me.id, "note": note}
+        system_message(db, b, me.id, "Widerspruch gegen den Einbehalt der Kaution, Toolloop prüft")
+    else:
+        fail("Unbekannter Schritt.")
+    b.deposit_state = st
+    log(db, me.id, "deposit_" + step, {"bookingId": b.id, "deposit": b.deposit,
+                                       "kept": (st.get("returned") or {}).get("kept") if step == "zurueck" else None})
+
+
+def de_date(d: str) -> str:
+    y, m, dd = d.split("-")
+    return f"{dd}.{m}.{y}"
+
+
+def contract_text(db, b: Booking) -> str:
+    """Mietvertrag zwischen Mieter und Vermieter (E16). Entwurf für die Testphase, keine Rechtsberatung."""
+    t, o, r = db.get(Tool, b.tool_id), db.get(User, b.owner_id), db.get(User, b.renter_id)
+    party = lambda u: f"{u.full_name or u.name} (Toolloop-Konto „{u.name}“, {u.district})"
+    dep = b.deposit if b.deposit is not None else (t.deposit or 0)
+    price = round(b.total / b.days) if b.days else t.price_per_day
+    deposit_text = (f"Der Mieter übergibt dem Vermieter bei der Übergabe eine Kaution von {dep} €. Der Vermieter zahlt sie "
+                    f"bei ordnungsgemäßer Rückgabe vollständig zurück. Er darf sie nur einbehalten, soweit ein vom Mieter zu "
+                    f"vertretender Schaden, ein Verlust oder eine Verspätung entstanden ist, und nennt dafür in der App den Grund."
+                    if dep else "Eine Kaution ist nicht vereinbart.")
+    factor = str(LATE_FEE_FACTOR).replace(".", ",")
+    return "\n\n".join([
+        "MIETVERTRAG ÜBER EINEN GEGENSTAND",
+        f"Vermittelt über Toolloop · Fassung {CONTRACT_VERSION} · Buchung {b.id}\nEntwurf für die Testphase eines studentischen Projekts, keine Rechtsberatung.",
+        f"1. Vertragsparteien\nVermieter: {party(o)}\nMieter: {party(r)}\nToolloop vermittelt den Kontakt und ist nicht Vertragspartei.",
+        f"2. Mietgegenstand\n{t.title} (Kategorie {t.category}), Zustand laut Inserat: {t.condition}. Den Zustand bei Übergabe "
+        f"und Rückgabe halten die Parteien mit Fotos in der App fest. Diese Fotos gehören zum Vertrag.",
+        f"3. Mietzeit\nVom {de_date(b.start)} bis zum {de_date(b.end)} ({b.days} {'Tag' if b.days == 1 else 'Tage'}). Ort und Uhrzeit "
+        f"der Übergabe und Rückgabe vereinbaren die Parteien im Chat. Verlängert wird nur über die App.",
+        f"4. Miete und Zahlung\n{b.days} × {price} € = {b.total} €. Zahlbar bei der Übergabe direkt an den Vermieter, bar, per PayPal "
+        f"oder anders. Toolloop zieht kein Geld ein und nimmt in der Testphase keine Gebühr.",
+        f"5. Kaution\n{deposit_text}",
+        "6. Pflichten des Mieters\nDer Mieter behandelt den Gegenstand sorgfältig und nach Bedienungsanleitung, gibt ihn nicht an "
+        "Dritte weiter und bringt ihn pünktlich und sauber zurück. Defekte, Verlust oder Diebstahl meldet er sofort in der App; "
+        "einen Diebstahl zeigt er außerdem bei der Polizei an.",
+        "7. Pflichten des Vermieters\nDer Gegenstand gehört dem Vermieter, funktioniert und ist sicher. Eine vorhandene "
+        "Bedienungsanleitung gibt er mit. Bekannte Mängel stehen im Inserat.",
+        "8. Haftung\nDer Mieter haftet für Schäden, Verlust und Diebstahl während der Mietzeit, soweit er sie zu vertreten hat, "
+        "höchstens bis zum Zeitwert des Gegenstands. Normale Abnutzung trägt der Vermieter. Ersatzansprüche des Vermieters "
+        "wegen Veränderung oder Verschlechterung verjähren sechs Monate nach der Rückgabe (§ 548 BGB). In der Testphase "
+        "besteht keine Versicherung über Toolloop.",
+        f"9. Verspätete Rückgabe\nFür jeden Tag Verspätung schuldet der Mieter eine Entschädigung in Höhe des {factor}-fachen "
+        f"Tagespreises (Wert vom Toolloop-Team noch festzulegen).",
+        "10. Streit\nDie Parteien klären Streit zuerst im Chat. Auf Wunsch einer Partei sieht sich das Toolloop-Team Fotos, "
+        "Chat und diesen Vertrag an und gibt eine Empfehlung. Sie ist nicht bindend.",
+        "11. Zustandekommen\nDer Vertrag kommt zustande, wenn beide Parteien in der App zugestimmt haben. Toolloop speichert "
+        "den Zeitpunkt jeder Zustimmung und eine Prüfsumme dieser Fassung.",
+    ])
+
+
+def contract_view(db, b: Booking) -> dict:
+    c = b.contract or {}
+    text_ = c.get("text") or contract_text(db, b)
+    return {"bookingId": b.id, "version": c.get("version") or CONTRACT_VERSION, "text": text_,
+            "hash": c.get("hash") or hashlib.sha256(text_.encode()).hexdigest(), "draft": not c.get("text"),
+            "owner": c.get("owner"), "renter": c.get("renter"), "addenda": c.get("addenda") or []}
 
 
 def a_unlock_tool(db, me, body):
@@ -755,6 +1116,11 @@ def a_extend_booking(db, me, body):
     b.history = list(b.history or []) + [{"status": b.status, "at": now_iso(), "by": me.id, "extendedFrom": old_end, "extendedTo": new_end}]
     db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=t.id, from_id=me.id, to_id=b.owner_id,
                    text=f"Miete verlängert bis {fmt(new_end)}, jetzt {b.days} Tage, {b.total} €", ts=now_iso(), kind="system"))
+    if b.contract:
+        c = dict(b.contract)
+        c["addenda"] = list(c.get("addenda") or []) + [{"at": now_iso(), "by": me.id,
+                                                        "text": f"Nachtrag: Mietzeit verlängert bis {de_date(new_end)}, jetzt {b.days} Tage, {b.total} €."}]
+        b.contract = c
     log(db, me.id, "booking_extended", {"bookingId": b.id, "toolId": t.id, "from": old_end, "to": new_end,
                                         "addedDays": added, "total": b.total, "wasLate": was_late})
 
@@ -821,8 +1187,16 @@ ACTIONS = {
     "setBuffer": a_set_buffer, "requestBooking": a_request_booking, "setBookingStatus": a_set_booking_status,
     "documentHandover": a_document_handover, "addReview": a_add_review, "log": a_log, "reset": a_reset,
     "reportDamage": a_report_damage, "unlockTool": a_unlock_tool, "extendBooking": a_extend_booking,
-    "confirmPayment": a_confirm_payment,
+    "confirmPayment": a_confirm_payment, "setDeposit": a_set_deposit, "reportLoss": a_report_loss, "deposit": a_deposit,
 }
+
+
+@app.get("/api/contract/{booking_id}")
+def contract(booking_id: str, db: Session = Depends(get_db), me: User = Depends(current_user)):
+    b = _booking(db, booking_id)
+    if me.id not in (b.owner_id, b.renter_id):
+        fail("Den Vertrag sehen nur Mieter und Vermieter.", 403)
+    return contract_view(db, b)
 
 
 # ---------------------------------------------------------------- Kennzahlen (MVP-Auswertung)
@@ -835,7 +1209,10 @@ def stats(token: str = Query(default=""), scope: str = Query(default="real"), db
             fail("Falscher Schlüssel.", 403)
     elif not ALLOW_EXPORT:
         fail("Kennzahlen sind auf diesem Server abgeschaltet.", 403)
-    real = scope != "all"
+    return compute_stats(db, scope != "all")
+
+
+def compute_stats(db: Session, real: bool) -> dict:
     uq = select(User)
     if real:
         uq = uq.where(User.email.is_not(None))
@@ -880,7 +1257,279 @@ def stats(token: str = Query(default=""), scope: str = Query(default="real"), db
                       "wege": {m: sum(1 for b in paid if b.paid["method"] == m) for m in PAY_METHODS}},
         "buchungen_nach_status": status,
         "suchen_ohne_treffer_top": sorted(no_hits.items(), key=lambda kv: -kv[1])[:10],
+        "absicherung": {
+            "kaution_vereinbart": sum(1 for b in bookings if b.deposit),
+            "kaution_erhalten": sum(1 for b in bookings if (b.deposit_state or {}).get("received")),
+            "kaution_einbehalten": sum(1 for b in bookings if ((b.deposit_state or {}).get("returned") or {}).get("kept")),
+            "vertrag_beide_zugestimmt": sum(1 for b in bookings if b.contract and b.contract.get("owner") and b.contract.get("renter")),
+            "schaeden": ev.get("damage_reported", 0), "verluste": ev.get("loss_reported", 0),
+            "hilfe_aufrufe": ev.get("help_viewed", 0),
+        },
+        "konten_bestaetigt": sum(1 for u in db.scalars(uq) if u.email_verified_at),
     }
+
+
+# ---------------------------------------------------------------- Entwicklerbereich (A7, E18)
+
+def admin_auth(x_admin_token: Optional[str] = Header(default=None)):
+    """Mit ADMIN_TOKEN nur mit Schlüssel; ohne ADMIN_TOKEN nur lokal (ALLOW_EXPORT an, z. B. auf dem eigenen Rechner)."""
+    if ADMIN_TOKEN:
+        if not x_admin_token or not hmac.compare_digest(x_admin_token, ADMIN_TOKEN):
+            fail("Falscher Schlüssel für den Entwicklerbereich.", 403)
+    elif not ALLOW_EXPORT:
+        fail("Der Entwicklerbereich ist ohne ADMIN_TOKEN abgeschaltet.", 403)
+    return True
+
+
+def admin_user(u: User, db: Session) -> dict:
+    return {"id": u.id, "name": u.name, "fullName": u.full_name, "email": u.email, "district": u.district,
+            "memberSince": u.member_since, "real": bool(u.email), "verified": bool(u.email_verified_at),
+            "blocked": bool(u.blocked), "blockedReason": u.blocked_reason,
+            "tools": db.scalar(select(func.count()).select_from(Tool).where(Tool.owner_id == u.id)),
+            "rentals": db.scalar(select(func.count()).select_from(Booking).where(Booking.renter_id == u.id)),
+            "openLoss": open_loss_as_renter(db, u.id)}
+
+
+def admin_booking(b: Booking, db: Session) -> dict:
+    t, o, r = db.get(Tool, b.tool_id), db.get(User, b.owner_id), db.get(User, b.renter_id)
+    d = {k: v for k, v in camel(b, BOOKING_F).items() if v is not None}
+    d.update({"toolTitle": t.title, "ownerName": o.name, "renterName": r.name, "late": is_late(b),
+              "contractState": {"owner": bool((b.contract or {}).get("owner")), "renter": bool((b.contract or {}).get("renter"))}})
+    return d
+
+
+def open_case(b: Booking) -> bool:
+    st = b.deposit_state or {}
+    return b.status in CASE_STATUS or (bool(st.get("disputed")) and not st.get("resolved"))
+
+
+@app.get("/api/admin/overview")
+def admin_overview(scope: str = Query(default="real"), db: Session = Depends(get_db), _=Depends(admin_auth)):
+    bookings = db.scalars(select(Booking)).all()
+    return {"stats": compute_stats(db, scope != "all"), "mailMode": mailer.mode(),
+            "openCases": sum(1 for b in bookings if open_case(b)),
+            "unverified": db.scalar(select(func.count()).select_from(User).where(User.email.is_not(None), User.email_verified_at.is_(None))),
+            "mailErrors": db.scalar(select(func.count()).select_from(Mail).where(Mail.status == "fehler")),
+            "config": {"demoLogin": DEMO_LOGIN, "demoData": DEMO_DATA, "adminToken": bool(ADMIN_TOKEN),
+                       "appUrl": APP_URL or None, "db": "sqlite" if IS_SQLITE else "postgresql"}}
+
+
+# Listen im Entwicklerbereich: Suche, Filter mit Zählern und Seiten zu je 25 Einträgen,
+# damit Nutzer, Buchungen und Mails auch bei vielen Einträgen überschaubar bleiben.
+ADMIN_PAGE_SIZE = 25
+
+
+def paged(items_or_query, db: Session, page: int, counts: dict, mapper):
+    """Eine Seite aus einer Abfrage (oder einer fertigen Liste) mit Gesamtzahl und Zählern je Filter."""
+    page = max(1, page)
+    if isinstance(items_or_query, list):
+        total = len(items_or_query)
+        rows = items_or_query[(page - 1) * ADMIN_PAGE_SIZE: page * ADMIN_PAGE_SIZE]
+    else:
+        total = db.scalar(select(func.count()).select_from(items_or_query.subquery()))
+        rows = db.scalars(items_or_query.offset((page - 1) * ADMIN_PAGE_SIZE).limit(ADMIN_PAGE_SIZE)).all()
+    pages = max(1, -(-total // ADMIN_PAGE_SIZE))
+    return {"items": [mapper(r) for r in rows], "total": total, "page": min(page, pages), "pages": pages,
+            "size": ADMIN_PAGE_SIZE, "counts": counts}
+
+
+def search_term(q: str) -> str:
+    return "%" + q.strip().lower().replace("%", "").replace("_", "") + "%"
+
+
+def user_where(f: str, loss_ids: set):
+    real = User.email.is_not(None)
+    blocked = User.blocked.is_(True)
+    return {
+        "echt": [real],
+        "unbestaetigt": [real, User.email_verified_at.is_(None), or_(User.blocked.is_(None), User.blocked.is_(False))],
+        "gesperrt": [blocked],
+        "fall": [User.id.in_(loss_ids or {""})],
+        "test": [User.email.is_(None)],
+        "alle": [],
+    }.get(f, [real])
+
+
+@app.get("/api/admin/users")
+def admin_users(q: str = Query(default=""), filter: str = Query(default="echt"), page: int = Query(default=1),
+                db: Session = Depends(get_db), _=Depends(admin_auth)):
+    base = select(User)
+    if q.strip():
+        p = search_term(q)
+        base = base.where(or_(func.lower(User.name).like(p), func.lower(func.coalesce(User.full_name, "")).like(p),
+                              func.lower(func.coalesce(User.email, "")).like(p), User.id == q.strip()))
+    loss_ids = set(db.scalars(select(Booking.renter_id).where(Booking.status == "verlust")))
+    counts = {f: db.scalar(select(func.count()).select_from(base.where(*user_where(f, loss_ids)).subquery()))
+              for f in ("echt", "unbestaetigt", "gesperrt", "fall", "test", "alle")}
+    query = base.where(*user_where(filter, loss_ids)).order_by(User.member_since.desc(), User.id.desc())
+    return paged(query, db, page, counts, lambda u: admin_user(u, db))
+
+
+@app.get("/api/admin/users/{user_id}")
+def admin_user_detail(user_id: str, db: Session = Depends(get_db), _=Depends(admin_auth)):
+    """Ein Konto mit seinen letzten Buchungen, Inseraten und Mails: alles zu einer Person an einer Stelle."""
+    u = db.get(User, user_id) or fail("Konto nicht gefunden.", 404)
+    bq = select(Booking).where(or_(Booking.renter_id == u.id, Booking.owner_id == u.id)).order_by(
+        Booking.created_at.desc(), Booking.start.desc())
+    bookings = db.scalars(bq.limit(10)).all()
+    tools = db.scalars(select(Tool).where(Tool.owner_id == u.id).order_by(Tool.created_at.desc()).limit(10)).all()
+    mails = db.scalars(select(Mail).where(Mail.user_id == u.id).order_by(Mail.created_at.desc()).limit(10)).all()
+    return {"user": admin_user(u, db),
+            "bookingsTotal": db.scalar(select(func.count()).select_from(bq.subquery())),
+            "bookings": [dict(admin_booking(b, db), role="mieter" if b.renter_id == u.id else "vermieter") for b in bookings],
+            "tools": [{"id": t.id, "title": t.title, "price": t.price_per_day, "deposit": t.deposit, "locked": bool(t.locked)} for t in tools],
+            "mailsTotal": db.scalar(select(func.count()).select_from(Mail).where(Mail.user_id == u.id)),
+            "mails": [mail_row(m) for m in mails]}
+
+
+@app.post("/api/admin/users/{user_id}")
+def admin_user_action(user_id: str, body: dict = Body(default_factory=dict), db: Session = Depends(get_db), _=Depends(admin_auth)):
+    u = db.get(User, user_id) or fail("Konto nicht gefunden.", 404)
+    act = body.get("action")
+    if act == "block":
+        u.blocked, u.blocked_reason = True, (body.get("reason") or "").strip()[:200] or "vom Team gesperrt"
+        db.execute(delete(AuthSession).where(AuthSession.user_id == u.id))
+    elif act == "unblock":
+        u.blocked, u.blocked_reason = False, None
+    elif act == "verify":
+        u.email_verified_at = u.email_verified_at or now_iso()
+        u.verify_hash = None
+    elif act == "resend":
+        if not u.email or u.email_verified_at:
+            fail("Dieses Konto braucht keine Bestätigung.", 409)
+        send_verify_mail(db, u)
+    elif act == "delete":
+        # Konto anonymisieren: Buchungen und Bewertungen bleiben für die Auswertung, Personendaten gehen
+        u.name, u.full_name = "Gelöschtes Konto", None
+        u.email = f"geloescht-{u.id}@invalid.local"
+        u.pw_hash = u.verify_hash = u.reset_hash = None
+        u.blocked, u.blocked_reason = True, "gelöscht"
+        db.execute(delete(AuthSession).where(AuthSession.user_id == u.id))
+        for t in db.scalars(select(Tool).where(Tool.owner_id == u.id)):
+            t.locked = True
+    else:
+        fail("Unbekannte Aktion.")
+    log(db, None, "admin_user_" + act, {"userId": u.id})
+    db.commit()
+    bump()
+    return admin_user(u, db)
+
+
+BOOKING_GROUPS = {
+    "anfragen": ("angefragt",),
+    "laufend": ("bestaetigt", "uebergabe", "laeuft", "rueckgabe"),
+    "abgeschlossen": ("abgeschlossen",),
+    "abgebrochen": ("abgelehnt", "storniert"),
+}
+
+
+def booking_in_group(b: Booking, group: str) -> bool:
+    if group == "faelle":
+        return open_case(b)
+    if group == "verspaetet":
+        return is_late(b)
+    if group in BOOKING_GROUPS:
+        return b.status in BOOKING_GROUPS[group]
+    if group in STATUS_TEXT or group in CASE_STATUS:
+        return b.status == group
+    return True
+
+
+@app.get("/api/admin/bookings")
+def admin_bookings(q: str = Query(default=""), status: str = Query(default="laufend"), page: int = Query(default=1),
+                   db: Session = Depends(get_db), _=Depends(admin_auth)):
+    owner, renter = aliased(User), aliased(User)
+    base = (select(Booking).join(Tool, Tool.id == Booking.tool_id)
+            .join(owner, owner.id == Booking.owner_id).join(renter, renter.id == Booking.renter_id))
+    if q.strip():
+        p = search_term(q)
+        base = base.where(or_(func.lower(Tool.title).like(p), func.lower(owner.name).like(p), func.lower(renter.name).like(p),
+                              func.lower(func.coalesce(owner.email, "")).like(p), func.lower(func.coalesce(renter.email, "")).like(p),
+                              Booking.id == q.strip()))
+    # Fälle und Verspätungen hängen an JSON-Feldern und am Datum; bei der Größe des MVP reicht das Filtern in Python
+    rows = db.scalars(base.order_by(Booking.created_at.desc(), Booking.start.desc(), Booking.id)).all()
+    groups = ("anfragen", "laufend", "verspaetet", "faelle", "abgeschlossen", "abgebrochen", "alle")
+    counts = {g: sum(1 for b in rows if booking_in_group(b, g)) for g in groups}
+    hits = [b for b in rows if booking_in_group(b, status)]
+    if status == "verspaetet":
+        hits.sort(key=lambda b: b.end)
+    return paged(hits, db, page, counts, lambda b: admin_booking(b, db))
+
+
+@app.get("/api/admin/bookings/{booking_id}")
+def admin_booking_detail(booking_id: str, db: Session = Depends(get_db), _=Depends(admin_auth)):
+    b = _booking(db, booking_id)
+    t = db.get(Tool, b.tool_id)
+    msgs = db.scalars(select(Message).where(Message.tool_id == b.tool_id,
+                                            ((Message.from_id == b.renter_id) & (Message.to_id == b.owner_id)) |
+                                            ((Message.from_id == b.owner_id) & (Message.to_id == b.renter_id))).order_by(Message.ts)).all()
+    return {"booking": admin_booking(b, db), "tool": camel(t, TOOL_F),
+            "owner": admin_user(db.get(User, b.owner_id), db), "renter": admin_user(db.get(User, b.renter_id), db),
+            "messages": [camel(m, MESSAGE_F) for m in msgs], "contract": contract_view(db, b)}
+
+
+@app.post("/api/admin/bookings/{booking_id}")
+def admin_decide(booking_id: str, body: dict = Body(default_factory=dict), db: Session = Depends(get_db), _=Depends(admin_auth)):
+    """Entscheidung des Teams in einem Fall: Notiz an beide Seiten, Fall schließen oder offen lassen."""
+    b = _booking(db, booking_id)
+    note = (body.get("note") or "").strip()[:600]
+    decision = body.get("decision")
+    if decision not in ("notiz", "abschliessen") or len(note) < 5:
+        fail("Bitte eine Entscheidung und eine kurze Begründung (mindestens 5 Zeichen) angeben.")
+    b.admin = list(b.admin or []) + [{"at": now_iso(), "decision": decision, "note": note}]
+    db.add(Message(id="m" + uuid.uuid4().hex[:12], tool_id=b.tool_id, from_id=b.owner_id, to_id=b.renter_id,
+                   text=f"Toolloop-Team: {note}", ts=now_iso(), kind="system"))
+    if decision == "abschliessen":
+        before = b.status
+        if b.status in CASE_STATUS:
+            b.status = "abgeschlossen"
+            b.history = list(b.history or []) + [{"status": "abgeschlossen", "at": now_iso(), "by": "team"}]
+        st = dict(b.deposit_state or {})
+        if st.get("disputed"):
+            st["resolved"] = {"at": now_iso(), "note": note}
+            b.deposit_state = st
+        log(db, None, "admin_case_closed", {"bookingId": b.id, "from": before})
+    if body.get("blockRenter"):
+        r = db.get(User, b.renter_id)
+        r.blocked, r.blocked_reason = True, f"Fall {b.id}"
+        db.execute(delete(AuthSession).where(AuthSession.user_id == r.id))
+    if body.get("unlockTool"):
+        db.get(Tool, b.tool_id).locked = False
+    for uid in (b.owner_id, b.renter_id):
+        notify(db, db.get(User, uid), "team", "Nachricht vom Toolloop-Team",
+               f"Zu deiner Miete von „{db.get(Tool, b.tool_id).title}“: {note}", "#nachrichten")
+    db.commit()
+    bump()
+    return admin_booking(b, db)
+
+
+def mail_row(m: Mail) -> dict:
+    return {"id": m.id, "createdAt": m.created_at, "to": m.to_addr, "kind": m.kind, "subject": m.subject,
+            "status": m.status, "error": m.error, "userId": m.user_id}
+
+
+@app.get("/api/admin/mails")
+def admin_mails(q: str = Query(default=""), status: str = Query(default="alle"), kind: str = Query(default=""),
+                page: int = Query(default=1), db: Session = Depends(get_db), _=Depends(admin_auth)):
+    base = select(Mail)
+    if q.strip():
+        p = search_term(q)
+        base = base.where(or_(func.lower(Mail.to_addr).like(p), func.lower(Mail.subject).like(p)))
+    if kind:
+        base = base.where(Mail.kind == kind)
+    counts = {st: db.scalar(select(func.count()).select_from((base.where(Mail.status == st) if st != "alle" else base).subquery()))
+              for st in ("alle", "fehler", "gesendet", "simuliert")}
+    kinds = dict(db.execute(select(Mail.kind, func.count()).group_by(Mail.kind)).all())
+    query = (base.where(Mail.status == status) if status != "alle" else base).order_by(Mail.created_at.desc(), Mail.id)
+    out = paged(query, db, page, counts, mail_row)
+    out["kinds"] = kinds
+    return out
+
+
+@app.get("/api/admin/mails/{mail_id}")
+def admin_mail_detail(mail_id: str, db: Session = Depends(get_db), _=Depends(admin_auth)):
+    m = db.get(Mail, mail_id) or fail("Mail nicht gefunden.", 404)
+    return dict(mail_row(m), body=m.body)
 
 
 # ---------------------------------------------------------------- Frontend ausliefern
@@ -913,3 +1562,8 @@ def manifest():
 @app.get("/", include_in_schema=False)
 def index():
     return FileResponse(ROOT / "index.html")
+
+
+@app.get("/admin", include_in_schema=False)
+def admin_page():
+    return FileResponse(ROOT / "admin.html", headers={"Cache-Control": "no-cache", "X-Robots-Tag": "noindex"})

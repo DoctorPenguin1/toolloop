@@ -40,6 +40,11 @@ Für den Test im Seminar 40Days2Biz (Lernziel: Zahlungsbereitschaft, Angebot, Ve
 
 - **Startseite** für Besucher ohne Konto, mit „Werkzeug finden“ und „Werkzeug anbieten“.
 - **Echte Konten** mit E-Mail und Passwort (Passwort nur als PBKDF2-Hash, Anmeldung per Token). Stadtteil statt Adresse, Lage nur ungefähr.
+- **E-Mail-Bestätigung:** Nach der Registrierung kommt ein Link (`#bestaetigen-…`, gilt 48 Stunden, nur einmal). Erst danach gehen Anfragen, Inserate und Nachrichten. „Passwort vergessen?“ schickt einen Link (`#passwort-…`, gilt zwei Stunden) und meldet alle Geräte ab.
+- **Mietvertrag je Buchung:** Text aus den Buchungsdaten (`#vertrag-<id>`, druckbar). Der Vermieter stimmt beim Bestätigen zu, der Mieter bei der Übergabe; Zeitpunkt und Prüfsumme werden gespeichert, eine Verlängerung wird als Nachtrag angehängt. Der Text ist ein Entwurf, keine Rechtsberatung.
+- **Kaution von Hand:** Der Vermieter legt je Werkzeug eine Kaution fest (0 bis 2000 €). Sie geht bei der Übergabe direkt an ihn; in der App vermerkt er „erhalten“ und nach der Rückgabe „zurück“, ein Einbehalt nur mit Grund. Der Mieter kann widersprechen. Toolloop hält kein Geld.
+- **Verlust, Diebstahl, Nichtrückgabe:** Der Mieter meldet „verloren“ oder „gestohlen“ (mit Aktenzeichen), der Vermieter „nicht zurückgegeben“, sobald die Miete überfällig ist. Das Werkzeug wird gesperrt, Folgemieten storniert; wer nicht zurückgibt, kann nichts Neues mieten.
+- **Entwicklerbereich** (`/admin`, Schlüssel `ADMIN_TOKEN`): Übersicht mit Kennzahlen, offene Fälle mit Fotos, Chat und Vertrag und einer Entscheidung des Teams, Nutzer (sperren, entsperren, bestätigen, Link neu senden, anonymisieren), alle Buchungen, alle Mails. Alle Listen haben Suche, Filter mit Zählern und Seiten zu je 25 Einträgen; Details öffnen sich per Klick. Die Personenansicht zeigt Buchungen, Inserate und Mails eines Kontos an einer Stelle.
 - **Schutz-Wunsch** bei jeder Anfrage: „Ohne Schutz“ oder „Mit Schutz + 3 €“. Den Schutz gibt es in der Testphase nicht, es wird nichts berechnet; gemessen wird nur die Wahl.
 - **Geld von Hand:** Bezahlt wird bei der Übergabe bar oder per PayPal direkt an den Vermieter. Der Vermieter bestätigt den Eingang in der App („Geld erhalten“). Toolloop zieht kein Geld ein und nimmt keine Gebühr.
 - **Rechtliches** (`#rechtliches`): Entwurf für Nutzungsbedingungen, Datenschutz und Impressum, Platzhalter vom Team auszufüllen.
@@ -53,6 +58,13 @@ Umgebungsvariablen dazu:
 | `DEMO_DATA` | erfundene Testdaten beim ersten Start | an | `0` |
 | `STATS_TOKEN` | Schlüssel für `/api/stats` | leer (dann nur mit `ALLOW_EXPORT`) | in Render selbst eintragen |
 | `PROTECTION_FEE` | angezeigter Schutzpreis in Euro (Platzhalter) | 3 | 3 |
+| `ADMIN_TOKEN` | Schlüssel für `/admin` | leer (dann nur mit `ALLOW_EXPORT`) | in Render selbst eintragen |
+| `APP_URL` | Adresse der App für Links in Mails | aus der Anfrage | z. B. `https://toolloop.onrender.com` |
+| `BREVO_API_KEY`, `MAIL_FROM` | Mailversand über Brevo; ohne beides werden Mails nur gespeichert („simuliert“) und stehen unter `/admin` › Mails | leer | in Render selbst eintragen |
+| `MAIL_FROM_NAME` | Absendername | Toolloop | Toolloop |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | statt Brevo ein beliebiger SMTP-Server | leer | optional |
+
+**Mailversand einrichten (einmalig, macht das Team):** Konto bei brevo.com anlegen (kostenlos, 300 Mails am Tag), unter „Senders“ eine Absenderadresse bestätigen, unter „SMTP & API“ einen API-Schlüssel erzeugen. Schlüssel und Absender in Render als `BREVO_API_KEY` und `MAIL_FROM` eintragen, nie ins Repository. Ob es klappt, zeigt `/admin` › Übersicht („Modus: brevo“) und › Mails.
 
 Achtung: Ist online schon eine Datenbank mit Testdaten befüllt, bleiben die Testpersonen darin, bis jemand sie löscht. Für den echten Test eine leere Datenbank nehmen.
 
@@ -76,12 +88,14 @@ Bedienung nach dem Muster eines Kleinanzeigen-Marktplatzes (Foto-Raster, Merken,
 
 | Funktion | Wo |
 |---|---|
+| Startseite nach der Anmeldung: Suche, offene Aufgaben, laufende Buchungen, Kategorien, Werkzeug in der Nähe | Start |
+| Anleitung „So funktioniert Toolloop“: Mieten, Vermieten, Ablauf, Probleme, Vertrauen, häufige Fragen; auch ohne Anmeldung | Start, Profil, Buchungen, `#hilfe` |
 | Foto-Raster mit Preis, Titel, Entfernung, Zustand | Suchen |
 | Suche nach Text und Kategorie, Umkreis 1–15 km als Filter, Karte zuschaltbar | Suchen |
 | Inserat mit Bildergalerie (wischen), Infotabelle, Anbieter, "Mehr von …" | Detail |
 | Merken per Herz, Liste "Gemerkt" | überall, Profil › Gemerkt |
 | Nachrichten pro Werkzeug und Person, ungelesen-Zähler | Nachrichten |
-| Inserat mit bis zu 4 Fotos einstellen | Einstellen |
+| Inserat mit bis zu 4 Fotos einstellen; Fotos am Handy per Kamera oder Galerie, am Rechner per Ziehen und Ablegen (auch bei Übergabe, Rückgabe, Schaden) | Einstellen, Buchungen |
 | Buchungsanfrage mit Zeitraum; belegte Tage und Puffertage gesperrt; Anfrage und Statuswechsel erscheinen auch im Chat | Mieten anfragen |
 | Buchungsstatus Angefragt → Bestätigt → Übergabe → Läuft → Rückgabe → Abgeschlossen, mit Schrittleiste und Hinweis, wer dran ist | Buchungen |
 | Übergabe (Vermieter) und Rückgabe (Mieter) nur mit Zustandsfoto; die Gegenseite bestätigt; Zustandsprotokoll mit beiden Fotosätzen | Buchungen |
@@ -89,9 +103,14 @@ Bedienung nach dem Muster eines Kleinanzeigen-Marktplatzes (Foto-Raster, Merken,
 | Puffer zwischen zwei Mieten (0 bis 3 Tage, Standard 1) je Werkzeug | Einstellen, eigenes Inserat |
 | Gegenseitige Bewertung nach Abschluss | Buchungen |
 | Profile mit Bewertungsschnitt, Inseraten, Bewertungen | Profil |
+| Registrierung mit Vor- und Nachname, Bestätigungsmail, Passwort vergessen, Passwort ändern | Registrieren, Anmelden, Profil |
+| Mietvertrag je Buchung, Zustimmung beider Seiten, Druckansicht | Buchungen › Mietvertrag |
+| Kaution je Werkzeug; erhalten, zurück, Einbehalt mit Grund, Widerspruch | Einstellen, Inserat, Buchungen |
+| Verlust, Diebstahl und Nichtrückgabe melden | Buchungen |
+| Entwicklerbereich: Kennzahlen, Fälle, Nutzer, Buchungen, Mails | `/admin` |
 
 Chat ist laut Roadmap eigentlich nach dem MVP geplant, wurde für den Prototyp aber vorgezogen.
-Nicht enthalten (laut Roadmap Sprint 3 und später): Schadensmeldung, Verspätungsgebühr, Kaution, Erinnerungen, Streitfall, Zahlung, Versicherung, Mietvertrag, DIY, Logistik. Der Puffer-Standard von 1 Tag ist ein Platzhalter, bis das Team den Wert festlegt.
+Nicht enthalten (laut Roadmap Sprint 3 und später): Erinnerungen, Online-Zahlung, Versicherung, DIY, Logistik. Kaution und Mietvertrag gibt es nur mit Server (Branch `mvp-seminar`). Der Puffer-Standard von 1 Tag ist ein Platzhalter, bis das Team den Wert festlegt.
 
 ## Fotos
 
@@ -112,9 +131,9 @@ Standort: Angezeigt werden nur Stadtteil und eine auf 0,5 km gerundete Entfernun
 - **Verspätet:** Ist das Mietende vorbei und die Rückgabe fehlt, zeigt die Buchung „Verspätet“ und die bisherige Verspätungsgebühr (1,5 × Tagespreis je Tag, nur Anzeige). Das Werkzeug bleibt bis heute gesperrt.
 - **Verlängern:** Der Mieter verlängert während der Miete um bis zu 14 Tage, aber nur bis zur nächsten Miete inklusive Puffertag. Überfällige Tage werden dann zum normalen Tagespreis berechnet.
 - **Defekt melden (Mieter):** Mit Foto und Beschreibung während der Miete. Erkennt der Vermieter ihn an, gehen die nicht genutzten Tage zurück (nur Anzeige). Widerspricht er, wird es ein Streitfall.
-- **Schaden melden (Vermieter):** Bei der Rückgabe statt „Rückgabe bestätigen“, mit Foto und Betrag. Die Kaution soll ihn decken (Zahlung folgt). Der Mieter kann widersprechen.
+- **Schaden melden (Vermieter):** Bei der Rückgabe statt „Rückgabe bestätigen“, mit Foto und Betrag. Mit der Kaution verrechnet er ihn beim Zurückgeben (Einbehalt mit Grund). Der Mieter kann widersprechen.
 - **Sperre:** Nach jeder Meldung ist das Werkzeug gesperrt und aus der Suche verschwunden. Folgemieter werden kostenlos storniert, informiert und bekommen „Ähnliche in der Nähe“. Der Vermieter gibt es nach der Reparatur wieder frei.
-- **Streitfall:** Wird markiert; die Prüfung durch einen Admin ist noch nicht gebaut.
+- **Streitfall und Verlust:** Erscheinen unter `/admin` › Fälle. Das Team sieht Fotos, Chat und Vertrag, schreibt eine Notiz oder schließt den Fall ab; auf Wunsch sperrt es den Mieter oder gibt das Werkzeug frei. Die Notiz geht an beide in den Chat und per Mail.
 
 Faktor 1,5 und 14 Tage sind Platzhalter aus CLAUDE.md und stehen als Konstanten in `backend/main.py` und `js/store.js`.
 
@@ -147,6 +166,8 @@ backend/main.py     API, Geschäftsregeln, Auslieferung des Frontends
 backend/models.py   Datenmodell (Tabellen)
 backend/seed.py     Testdaten-Generator (gleicher Seed wie js/seed.js)
 backend/db.py       Datenbankverbindung (SQLite oder PostgreSQL)
+backend/mailer.py   Mailversand (Brevo, SMTP oder nur speichern)
+admin.html, js/admin.js, css/admin.css   Entwicklerbereich /admin
 start.sh            Startskript
 render.yaml         Konfiguration für Render (Hosting)
 manifest.webmanifest, icons/   App-Icon und Installation aufs Handy (PWA)

@@ -34,6 +34,12 @@
     search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/>',
     cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+    doc: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+    alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>',
+    help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-1 .6-1.5 1.2-1.5 2.5M12 17v.01"/>',
     // Kategorie-Symbole für Inserate ohne Foto
     'cat-Bohren & Schrauben': '<path d="M3 7h11v5H3zM14 9.5h7"/><path d="M6 12l-1 7h4l1-7"/>',
     'cat-Sägen': '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.5"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>',
@@ -50,6 +56,8 @@
     next: '<path d="M9 5l7 7-7 7"/>',
     down: '<path d="M6 9l6 6 6-6"/>',
     camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
+    upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v4h16v-4"/>',
     heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0112 7.4 4.3 4.3 0 0119.5 10c0 5.4-7.5 10-7.5 10z"/>',
     send: '<path d="M4 12l16-8-6 16-2.5-6.5z"/>',
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
@@ -59,7 +67,10 @@
     cash: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M7 9v.01M17 15v.01"/>',
   };
   // Einstellungen vom Server (Schutzpreis, Stadtteile, Demo-Login), beim Start geladen
-  let CFG = { demoLogin: true, protectionFee: 3, districts: [], payMethods: { bar: 'bar', paypal: 'per PayPal', andere: 'anders' } };
+  let CFG = { demoLogin: true, protectionFee: 3, depositMax: 2000, lateFeeFactor: 1.5, districts: [], payMethods: { bar: 'bar', paypal: 'per PayPal', andere: 'anders' } };
+  // Funktionen, die nur mit Server gehen (Vertrag, Kaution, Verlust, Konto)
+  const SRV = () => S.mode === 'server';
+  const acct = () => (S.db && S.db.account) || { verified: true };
   const catIcon = (cat, size) => icon(ICON['cat-' + cat] ? 'cat-' + cat : 'cat-sonst', size);
   const icon = (name, size) => `<svg viewBox="0 0 24 24" width="${size || 22}" height="${size || 22}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
   const STAR_PATH = 'M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z';
@@ -145,7 +156,7 @@
     $app.innerHTML = `
       <div class="feed-head">
         <div class="topbar">
-          <a class="brand" href="#suche">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>
+          <a class="brand" href="#start">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>
           <a class="pill-loc" href="#profil">${icon('pin', 18)}${esc(me.district)}</a>
         </div>
         <h1 class="sr-only">Werkzeug in der Nähe mieten</h1>
@@ -329,8 +340,11 @@
           <div><dt>${own ? '<label for="buf">Puffer zwischen Mieten</label>' : 'Puffer zwischen Mieten'}</dt><dd>${own
             ? `<select id="buf" class="inline-select">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${n === S.bufferOf(t) ? 'selected' : ''}>${bufferText(n)}</option>`).join('')}</select>`
             : bufferText(S.bufferOf(t))}</dd></div>
+          <div><dt>${own && SRV() ? '<label for="tdep">Kaution</label>' : 'Kaution'}</dt><dd>${own && SRV()
+            ? `<span class="inline-num"><input type="number" id="tdep" min="0" max="${CFG.depositMax}" step="1" inputmode="numeric" value="${t.deposit || 0}"> €</span>`
+            : t.deposit ? `${euro(t.deposit)}, bei der Übergabe an ${own ? 'dich' : esc(firstName(o.name))}` : 'keine'}</dd></div>
         </dl>
-        ${t.locked ? `<p class="locked-note"><b>Gesperrt nach Schadensmeldung.</b> ${own ? 'Gib es wieder frei, sobald es repariert ist.' : 'Gerade nicht mietbar.'}</p>` : ''}
+        ${t.locked ? `<p class="locked-note"><b>Gesperrt nach einer Meldung (Schaden oder Verlust).</b> ${own ? 'Gib es wieder frei, sobald es repariert oder zurück ist.' : 'Gerade nicht mietbar.'}</p>` : ''}
         <div class="actionbar">
           ${own ? (t.locked ? '<button class="btn btn-primary btn-block" id="unlock">Wieder freigeben</button>' : '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>')
             : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a>${t.locked ? '<button class="btn btn-primary" style="flex:1" disabled>Gesperrt</button>' : `<a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}`}
@@ -346,6 +360,12 @@
     document.getElementById('back').onclick = back('#suche');
     const $unlock = document.getElementById('unlock');
     if ($unlock) $unlock.onclick = () => { S.unlockTool(t.id); toast('Werkzeug ist wieder mietbar'); render(); };
+    const $tdep = document.getElementById('tdep');
+    if ($tdep) $tdep.onchange = async () => {
+      const v = Math.round(+$tdep.value || 0);
+      const err = await S.act('setDeposit', { toolId: t.id, deposit: v });
+      toast(err || (v ? `Kaution: ${euro(v)} (gilt für neue Anfragen)` : 'Keine Kaution'));
+    };
     const $buf = document.getElementById('buf');
     if ($buf) $buf.onchange = () => { S.setBuffer(t.id, +$buf.value); toast('Puffer: ' + bufferText(+$buf.value)); };
     const gal = document.getElementById('gal');
@@ -389,6 +409,7 @@
     $app.innerHTML = `
       <div class="screen has-actionbar">
         <div class="backbar"><a class="icon-btn" href="#tool-${t.id}" aria-label="Zurück">${icon('back')}</a><h1>Mieten anfragen</h1></div>
+        ${verifyBanner()}
         ${miniTool(t, `${esc(o.name)} · ${euro(t.pricePerDay)} / Tag`)}
         <div class="cal" id="cal"></div>
         <div class="legend"><span><s>12</s> belegt</span><span><i class="lg-buffer">12</i> Puffertag (${bufferText(S.bufferOf(t))})</span><span>Erst Start-, dann Endtag antippen</span></div>
@@ -466,7 +487,9 @@
         <div class="summary-line"><span>${days} × ${euro(t.pricePerDay)}</span><span>${euro(total)}</span></div>
         ${prot() === 'mit' ? `<div class="summary-line"><span>Schutz (Testphase: nicht berechnet)</span><span><s>${euro(CFG.protectionFee)}</s> 0 €</span></div>` : ''}
         <div class="summary-line summary-total"><span>Bei der Übergabe zu zahlen</span><span>${euro(total)}</span></div>
-        <p class="hint">${icon('cash', 16)} Du zahlst erst bei der Übergabe direkt an ${esc(o.name)}, bar oder per PayPal. Toolloop nimmt in der Testphase keine Gebühr.</p>`;
+        ${t.deposit ? `<div class="summary-line"><span>Dazu Kaution, kommt nach der Rückgabe zurück</span><span>${euro(t.deposit)}</span></div>` : ''}
+        <p class="hint">${icon('cash', 16)} Du zahlst erst bei der Übergabe direkt an ${esc(o.name)}, bar oder per PayPal${t.deposit ? ', und gibst die Kaution' : ''}. Toolloop nimmt in der Testphase keine Gebühr und hält kein Geld.</p>
+        ${SRV() ? `<p class="hint">${icon('doc', 16)} Sagt ${esc(firstName(o.name))} zu, entsteht ein Mietvertrag zwischen euch. Du stimmst ihm bei der Übergabe zu.</p>` : ''}`;
       $b.innerHTML = `<b>${euro(total)}</b><small>${prot() ? plural(days, 'Tag', 'Tage') : 'Schutz wählen'}</small>`;
       $send.disabled = !prot();
     }
@@ -475,6 +498,7 @@
     document.querySelectorAll('input[name=prot]').forEach((r) => { r.onchange = renderSum; });
     document.getElementById('send').onclick = () => {
       if (!start || !prot()) return;
+      if (S.isReal() && !acct().verified) { toast('Bitte bestätige zuerst deine E-Mail-Adresse.'); window.scrollTo(0, 0); return; }
       S.requestBooking(t.id, start, end || start, document.getElementById('msg').value.trim(), prot());
       toast('Anfrage an ' + o.name + ' gesendet');
       go('#buchungen-mieten');
@@ -494,9 +518,57 @@
       URL.revokeObjectURL(img.src);
       done(c.toDataURL('image/jpeg', 0.72));
     };
+    img.onerror = () => { URL.revokeObjectURL(img.src); done(null); };
     img.src = URL.createObjectURL(file);
   }
   const bufferText = (n) => (n === 0 ? 'kein Puffer' : plural(n, 'Tag', 'Tage'));
+
+  // ---------- Foto-Auswahl (F1) ----------
+  // Handy und Tablet: „Foto aufnehmen“ (Kamera) und „Aus Galerie“. Rechner: Fotos hineinziehen oder klicken.
+  // Ziehen und Ablegen geht überall, wo es das Gerät kann. Fotos werden vor dem Hochladen verkleinert.
+  const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+  function photoPicker(el, opts) {
+    const { photos, max = 4, size = 900, alt = 'Foto', badge = false, onChange } = opts;
+    const zone = el.closest('fieldset') || el;
+    function add(files) {
+      const all = [...(files || [])];
+      const imgs = all.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
+      if (!imgs.length) { if (all.length) toast('Das ist kein Foto. Bitte JPG, PNG oder ein Handyfoto wählen.'); return; }
+      const room = max - photos.length;
+      if (imgs.length > room) toast(room ? `Höchstens ${max} Fotos: Die ersten ${room} sind übernommen.` : `Es sind schon ${max} Fotos da.`);
+      imgs.slice(0, room).forEach((f) => resizeImage(f, size, (data) => {
+        if (!data) { toast('Dieses Foto ließ sich nicht öffnen. Bitte ein anderes wählen.'); return; }
+        if (photos.length < max) photos.push(data);
+        paint(); if (onChange) onChange();
+      }));
+    }
+    function paint() {
+      const free = photos.length < max, touch = isTouch();
+      const file = (extra) => `<input type="file" accept="image/*" ${extra} class="sr-only" data-pick>`;
+      el.innerHTML = photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="${alt} ${i + 1}"><button type="button" class="pg-del" data-pdel="${i}" aria-label="${alt} ${i + 1} entfernen">${icon('x', 16)}</button>${badge && i === 0 ? '<span class="pg-badge">Titelbild</span>' : ''}</div>`).join('')
+        + (!free ? '' : touch
+          ? `<label class="pg-add">${icon('camera', 24)}<span>Foto aufnehmen</span>${file('capture="environment"')}</label>
+             <label class="pg-add">${icon('image', 24)}<span>Aus Galerie</span>${file('multiple')}</label>`
+          : `<label class="pg-add pg-drop">${icon('upload', 24)}<span>${photos.length ? 'Weitere Fotos' : 'Fotos hierher ziehen'}</span><small>oder klicken zum Auswählen</small>${file('multiple')}</label>`);
+      el.querySelectorAll('[data-pdel]').forEach((b) => { b.onclick = () => { photos.splice(+b.dataset.pdel, 1); paint(); if (onChange) onChange(); }; });
+      el.querySelectorAll('[data-pick]').forEach((inp) => { inp.onchange = (e) => { add(e.target.files); e.target.value = ''; }; });
+      if (opts.hint !== false) {
+        let h = zone.querySelector('.pg-hint');
+        if (!h) { h = document.createElement('p'); h.className = 'pg-hint hint'; el.after(h); }
+        h.textContent = free ? `${photos.length} von ${max} Fotos` + (touch ? '' : ' · Ziehen und Ablegen geht auch direkt hier') : `${max} von ${max} Fotos. Zum Tauschen eins entfernen.`;
+      }
+    }
+    const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+    zone.addEventListener('dragenter', (e) => { if (hasFiles(e)) { e.preventDefault(); zone.classList.add('pg-dragging'); } });
+    zone.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; zone.classList.add('pg-dragging'); } });
+    zone.addEventListener('dragleave', (e) => { if (!zone.contains(e.relatedTarget)) zone.classList.remove('pg-dragging'); });
+    zone.addEventListener('drop', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); zone.classList.remove('pg-dragging'); add(e.dataTransfer.files); });
+    paint();
+    return { add };
+  }
+  // Ein danebengezogenes Foto soll nicht die Seite verlassen (sonst wären alle Eingaben weg)
+  window.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
 
   // ---------- Werkzeug einstellen ----------
   function screenCreate() {
@@ -504,6 +576,7 @@
     $app.innerHTML = `
       <div class="screen">
         <div class="backbar"><h1>Werkzeug einstellen</h1></div>
+        ${verifyBanner()}
         <form id="f" novalidate class="form">
           <fieldset class="field"><legend>Fotos <span class="hint">(bis zu 4, das erste ist das Titelbild)</span></legend>
             <div class="photo-grid" id="pg"></div></fieldset>
@@ -515,6 +588,9 @@
             <div class="seg">${CONDITIONS.map((c, i) => `<input type="radio" name="cond" id="c${i}" value="${esc(c)}" ${i === 1 ? 'checked' : ''}><label for="c${i}">${esc(c)}</label>`).join('')}</div></fieldset>
           <div class="field"><label for="price">Preis pro Tag</label>
             <div class="price-input"><input type="number" id="price" min="1" max="500" step="1" inputmode="numeric" placeholder="8" aria-describedby="price-err"><span>€ / Tag</span></div><span class="err" id="price-err"></span></div>
+          <div class="field"><label for="dep">Kaution <span class="hint">(optional)</span></label>
+            <div class="price-input"><input type="number" id="dep" min="0" max="${CFG.depositMax}" step="1" inputmode="numeric" placeholder="0" aria-describedby="dep-err dep-hint"><span>€</span></div><span class="err" id="dep-err"></span>
+            <span class="hint" id="dep-hint">Der Mieter gibt sie dir bei der Übergabe, du zahlst sie nach der Rückgabe zurück. Bei einem Schaden oder Verlust kannst du sie einbehalten. Toolloop hält kein Geld.</span></div>
           <div class="field"><label for="desc">Beschreibung <span class="hint">(optional)</span></label>
             <textarea id="desc" maxlength="400" placeholder="Was ist dabei? Worauf sollte man achten?"></textarea></div>
           <fieldset class="field"><legend>Puffer zwischen zwei Mieten</legend>
@@ -525,29 +601,19 @@
         </form>
       </div>`;
 
-    function renderPhotos() {
-      document.getElementById('pg').innerHTML =
-        photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="Foto ${i + 1}"><button type="button" class="pg-del" data-del="${i}" aria-label="Foto ${i + 1} entfernen">${icon('x', 16)}</button>${i === 0 ? '<span class="pg-badge">Titelbild</span>' : ''}</div>`).join('') +
-        (photos.length < 4 ? `<label class="pg-add">${icon('camera', 24)}<span>${photos.length ? 'Weiteres Foto' : 'Foto hinzufügen'}</span><input type="file" id="photo" accept="image/*" multiple class="sr-only"></label>` : '');
-      document.querySelectorAll('[data-del]').forEach((b) => { b.onclick = () => { photos.splice(+b.dataset.del, 1); renderPhotos(); }; });
-      const input = document.getElementById('photo');
-      if (input) input.onchange = (e) => [...e.target.files].slice(0, 4 - photos.length).forEach(addFile);
-    }
-
-    function addFile(file) {
-      resizeImage(file, 900, (data) => { if (photos.length < 4) photos.push(data); renderPhotos(); });
-    }
-    renderPhotos();
+    photoPicker(document.getElementById('pg'), { photos, size: 900, badge: true });
 
     document.getElementById('f').onsubmit = (e) => {
       e.preventDefault();
       const title = document.getElementById('title').value.trim();
       const category = document.getElementById('cat').value;
       const price = Math.round(+document.getElementById('price').value);
+      const deposit = +(document.getElementById('dep').value || 0);
       const errs = {
         title: title.length < 3 ? 'Gib einen Namen mit mindestens 3 Zeichen ein.' : '',
         cat: !category ? 'Wähle eine Kategorie.' : '',
         price: !(price >= 1 && price <= 500) ? 'Gib einen Preis zwischen 1 und 500 € ein.' : '',
+        dep: !(deposit >= 0 && deposit <= CFG.depositMax && Number.isInteger(deposit)) ? `Gib eine Kaution zwischen 0 und ${CFG.depositMax} € ein.` : '',
       };
       let firstBad = null;
       Object.entries(errs).forEach(([k, msg]) => {
@@ -557,8 +623,9 @@
         if (msg && !firstBad) firstBad = input;
       });
       if (firstBad) { firstBad.focus(); return; }
+      if (S.isReal() && !acct().verified) { toast('Bitte bestätige zuerst deine E-Mail-Adresse.'); window.scrollTo(0, 0); return; }
       const t = S.addTool({
-        title, category, pricePerDay: price, photos: photos.slice(),
+        title, category, pricePerDay: price, photos: photos.slice(), deposit,
         bufferDays: +document.querySelector('input[name=buf]:checked').value,
         condition: document.querySelector('input[name=cond]:checked').value,
         description: document.getElementById('desc').value.trim(),
@@ -666,7 +733,7 @@
 
     $app.innerHTML = `
       <div class="screen">
-        <div class="backbar"><h1>Buchungen</h1></div>
+        <div class="backbar"><h1>Buchungen</h1><a class="help-link" href="#hilfe-ablauf">${icon('help', 18)}Wie läuft eine Buchung ab?</a></div>
         <div class="tabs" role="tablist">
           <button class="tab" role="tab" aria-selected="${tab === 'mieten'}" data-t="mieten">Ich miete</button>
           <button class="tab" role="tab" aria-selected="${tab === 'vermieten'}" data-t="vermieten">Ich vermiete${pending ? ` (${pending})` : ''}</button>
@@ -688,8 +755,11 @@
         if (act === 'extend') return openExtend(id);
         if (act === 'damage') return openDamage(id);
         if (act === 'pay') return openPayment(id);
+        if (act === 'dep-in' || act === 'dep-out' || act === 'dep-dispute') return openDeposit(id, act);
+        if (act === 'loss') return openLoss(id);
+        if (SRV() && (act === 'laeuft' || (act === 'bestaetigt' && S.booking(id).ownerId === S.me().id))) return openConsent(id, act);
         if (act === 'similar') { searchState.category = S.tool(S.booking(id).toolId).category; searchState.query = ''; return go('#suche'); }
-        const wasDamage = S.booking(id).status === 'schaden';
+        const wasDamage = S.booking(id).status === 'schaden' || S.booking(id).status === 'verlust';
         const msgs = { bestaetigt: 'Anfrage bestätigt', abgelehnt: 'Anfrage abgelehnt', storniert: 'Anfrage zurückgezogen', laeuft: 'Übergabe bestätigt. Die Miete läuft.', abgeschlossen: wasDamage ? 'Schadensfall abgeschlossen' : 'Rückgabe bestätigt. Jetzt könnt ihr euch bewerten.', streitfall: 'Streitfall eröffnet. Toolloop prüft Fotos und Chat.' };
         S.setBookingStatus(id, act);
         toast(msgs[act]);
@@ -730,7 +800,8 @@
         next = owner ? `Wartet auf die Bestätigung von ${esc(firstName(other.name))}.` : 'Prüf die Fotos und bestätige, dass du das Werkzeug so bekommen hast.';
         break;
       case 'laeuft':
-        actions = owner ? btn('protokoll', 'Übergabe-Fotos') + chatIcon : btn('doc-rueckgabe', `${icon('camera', 18)}Rückgabe mit Fotos`, 'btn-dark') + btn('extend', 'Verlängern') + btn('damage', 'Defekt melden') + chatIcon;
+        actions = owner ? btn('protokoll', 'Übergabe-Fotos') + (late && SRV() ? btn('loss', 'Nicht zurückgegeben') : '') + chatIcon
+          : btn('doc-rueckgabe', `${icon('camera', 18)}Rückgabe mit Fotos`, 'btn-dark') + btn('extend', 'Verlängern') + btn('damage', 'Defekt melden') + (SRV() ? btn('loss', 'Verloren oder gestohlen') : '') + chatIcon;
         next = late
           ? (owner ? `Rückgabe war am ${fmtDate(b.end)} fällig. Der Puffertag hält die nächste Miete frei.` : `Rückgabe war am ${fmtDate(b.end)} fällig. Bitte bring es zurück oder schreib ${esc(firstName(other.name))}.`)
           : `Rückgabe am ${fmtDate(b.end, { weekday: 'long', day: 'numeric', month: 'long' })}.`;
@@ -747,15 +818,25 @@
         next = byRenter
           ? (owner ? `${esc(reporter)} meldet einen Defekt ohne eigenes Verschulden. Erkennst du ihn an, gehen ${euro(d.refund || 0)} für die nicht genutzten Tage zurück.`
             : `Du hast einen Defekt gemeldet. Erkennt ${esc(firstName(other.name))} ihn an, bekommst du ${euro(d.refund || 0)} für die nicht genutzten Tage zurück.`)
-          : (owner ? `Du hast ${euro(d.amount || 0)} Schaden gemeldet. In der Testphase gibt es keine Kaution und keinen Schutz: Klärt den Ausgleich bitte direkt miteinander.`
-            : `${esc(reporter)} meldet ${euro(d.amount || 0)} Schaden. In der Testphase gibt es keine Kaution und keinen Schutz: Klärt den Ausgleich bitte direkt miteinander. Widersprichst du, schaut sich das Toolloop-Team Fotos und Chat an.`);
+          : (owner ? `Du hast ${euro(d.amount || 0)} Schaden gemeldet. ${b.deposit ? 'Du kannst ihn mit der Kaution verrechnen: Nenn den Einbehalt, wenn du die Kaution zurückgibst.' : 'Es ist keine Kaution vereinbart: Klärt den Ausgleich bitte direkt miteinander.'}`
+            : `${esc(reporter)} meldet ${euro(d.amount || 0)} Schaden. ${b.deposit ? 'Er kann von deiner Kaution einbehalten werden.' : 'Klärt den Ausgleich bitte direkt miteinander.'} Widersprichst du, schaut sich das Toolloop-Team Fotos, Chat und Mietvertrag an.`);
         if (d.note) next = `„${esc(d.note)}“ ` + next;
         break;
       }
       case 'streitfall':
         actions = btn('protokoll', 'Fotos') + chat;
-        next = 'Toolloop prüft die Fotos von Übergabe, Rückgabe und Schaden sowie den Chat. Die Prüfung durch einen Admin ist noch nicht gebaut.';
+        next = 'Das Toolloop-Team prüft Fotos, Chat und Mietvertrag und meldet sich per Nachricht.';
         break;
+      case 'verlust': {
+        const l = b.loss || {}, byRenter = l.role === 'mieter', mine = (l.by || '') === S.me().id;
+        const what = { gestohlen: 'gestohlen', verloren: 'verloren', nicht_zurueck: 'nicht zurückgegeben' }[l.kind] || 'verloren';
+        next = `${mine ? 'Du hast gemeldet' : esc(firstName(other.name)) + ' meldet'}: Werkzeug ${what}. „${esc(l.note || '')}“${l.policeRef ? ` Anzeige: ${esc(l.policeRef)}.` : ''} `;
+        next += owner ? 'Kommt es zurück oder habt ihr euch auf einen Ersatz geeinigt, schließ den Fall ab. Die Kaution kannst du dafür einbehalten. Das Toolloop-Team ist informiert.'
+          : byRenter ? 'Klärt den Ersatz im Chat. Die Kaution kann dafür einbehalten werden. Das Toolloop-Team ist informiert.'
+            : 'Bring das Werkzeug sofort zurück oder schreib im Chat. Bis der Fall geklärt ist, kannst du nichts Neues mieten. Das Toolloop-Team ist informiert.';
+        actions = owner ? btn('abgeschlossen', 'Fall abschließen', 'btn-primary') + chatIcon : (byRenter ? '' : btn('streitfall', 'Widersprechen')) + chatIcon;
+        break;
+      }
       case 'storniert':
         if (lockedCancel) {
           next = 'Das Werkzeug wurde nach einem Schaden gesperrt. Deine Miete ist kostenlos storniert.';
@@ -774,6 +855,27 @@
     else if (payable && owner) { pay = `${icon('cash', 16)} Noch kein Geldeingang bestätigt (${euro(b.total)}, bar oder PayPal bei der Übergabe).`; actions += btn('pay', 'Geld erhalten', b.status === 'bestaetigt' ? 'btn-ghost' : 'btn-primary'); }
     else if (payable) pay = `${icon('cash', 16)} Bezahl ${euro(b.total)} bei der Übergabe direkt an ${esc(firstName(other.name))}, bar oder per PayPal.`;
     const protTag = b.protection === 'mit' ? `<span class="meta">${icon('shield', 14)} Schutz gewünscht (Testphase, nicht berechnet)</span>` : '';
+    const settled = ['abgelehnt', 'storniert'].includes(b.status);
+    let dep = '';
+    if (SRV() && b.deposit && !settled) {
+      const ds = b.depositState || {}, r = ds.returned;
+      if (r) dep = `Kaution ${euro(b.deposit)}: ${r.kept ? `${euro(b.deposit - r.kept)} zurück, ${euro(r.kept)} einbehalten („${esc(r.reason || '')}“)` : 'vollständig zurückgegeben'}${ds.disputed ? (ds.resolved ? '. Widerspruch vom Toolloop-Team geprüft.' : '. Widerspruch eingelegt, Toolloop prüft.') : '.'}`;
+      else if (ds.received) dep = `Kaution ${euro(b.deposit)} liegt bei ${owner ? 'dir' : esc(firstName(other.name))}. ${owner ? 'Zahl sie nach der Rückgabe zurück.' : 'Du bekommst sie nach der Rückgabe zurück.'}`;
+      else dep = owner ? `Kaution ${euro(b.deposit)}: bei der Übergabe vom Mieter entgegennehmen.` : `Gib ${esc(firstName(other.name))} bei der Übergabe ${euro(b.deposit)} Kaution. Du bekommst sie nach der Rückgabe zurück.`;
+      if (owner && !ds.received && ['bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe'].includes(b.status)) actions += btn('dep-in', 'Kaution erhalten');
+      // Nach der Rückgabe steht „Kaution zurückgeben“ vorn, damit sie nicht hinter „Bewerten“ vergessen wird
+      if (owner && ds.received && !r && ['rueckgabe', 'abgeschlossen', 'schaden', 'streitfall', 'verlust'].includes(b.status)) {
+        const depBtn = btn('dep-out', 'Kaution zurückgeben', b.status === 'abgeschlossen' ? 'btn-primary' : 'btn-ghost');
+        actions = b.status === 'abgeschlossen' ? depBtn + actions : actions + depBtn;
+      }
+      if (!owner && r && r.kept && !ds.disputed) actions += btn('dep-dispute', 'Einbehalt widersprechen');
+    }
+    let ctr = '';
+    if (SRV() && !settled) {
+      const c = b.contract || {};
+      const state = c.owner && c.renter ? 'beide haben zugestimmt' : c.owner ? (owner ? 'Mieter stimmt bei der Übergabe zu' : 'du stimmst bei der Übergabe zu') : b.status === 'angefragt' ? 'Entwurf ansehen' : 'noch ohne Zustimmung';
+      ctr = `<a class="booking-contract" href="#vertrag-${b.id}">${icon('doc', 16)}Mietvertrag · ${state}</a>`;
+    }
     return `<article class="booking">
       <a class="booking-top" href="#tool-${t.id}">
         ${photoHTML(t, 'ph-sm')}
@@ -789,11 +891,13 @@
       ${S.FLOW.includes(b.status) && b.status !== 'abgeschlossen' ? flowHTML(b.status, late) : ''}
       ${next ? `<p class="booking-next">${next}</p>` : ''}
       ${pay ? `<p class="booking-pay${b.paid ? ' paid' : ''}">${pay}</p>` : ''}
+      ${dep ? `<p class="booking-pay${(b.depositState || {}).received ? ' paid' : ''}">${icon('shield', 16)} ${dep}</p>` : ''}
+      ${ctr}
       ${actions ? `<div class="booking-actions">${actions}</div>` : ''}
     </article>`;
   }
 
-  const STATUS_LABEL = { schaden: 'Schaden gemeldet', streitfall: 'Streitfall', angefragt: 'Angefragt', bestaetigt: 'Bestätigt', uebergabe: 'Übergabe', laeuft: 'Läuft', rueckgabe: 'Rückgabe', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
+  const STATUS_LABEL = { verlust: 'Verlust gemeldet', schaden: 'Schaden gemeldet', streitfall: 'Streitfall', angefragt: 'Angefragt', bestaetigt: 'Bestätigt', uebergabe: 'Übergabe', laeuft: 'Läuft', rueckgabe: 'Rückgabe', abgeschlossen: 'Abgeschlossen', abgelehnt: 'Abgelehnt', storniert: 'Zurückgezogen' };
 
   // Fortschritt im Ablauf als schmale Schrittleiste
   function flowHTML(status, late) {
@@ -820,16 +924,7 @@
       <p class="hint">${esc(firstName(other.name))} bestätigt danach in der App. ${isOut ? 'Erst dann läuft die Miete.' : 'Erst dann ist die Rückgabe abgeschlossen.'}</p>
       <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" id="hsave" value="ok">Speichern und senden</button></div>
     </form>`;
-    function renderHP() {
-      document.getElementById('hpg').innerHTML =
-        photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="Zustandsfoto ${i + 1}"><button type="button" class="pg-del" data-hdel="${i}" aria-label="Foto ${i + 1} entfernen">${icon('x', 16)}</button></div>`).join('') +
-        (photos.length < 4 ? `<label class="pg-add">${icon('camera', 24)}<span>${photos.length ? 'Weiteres Foto' : 'Foto aufnehmen'}</span><input type="file" id="hphoto" accept="image/*" capture="environment" multiple class="sr-only"></label>` : '');
-      dlg.querySelectorAll('[data-hdel]').forEach((x) => { x.onclick = () => { photos.splice(+x.dataset.hdel, 1); renderHP(); }; });
-      const input = document.getElementById('hphoto');
-      if (input) input.onchange = (e) => [...e.target.files].slice(0, 4 - photos.length).forEach((file) =>
-        resizeImage(file, 720, (data) => { if (photos.length < 4) photos.push(data); document.getElementById('hpg-err').textContent = ''; renderHP(); }));
-    }
-    renderHP();
+    photoPicker(document.getElementById('hpg'), { photos, size: 720, alt: 'Zustandsfoto', onChange: () => { document.getElementById('hpg-err').textContent = ''; } });
     document.getElementById('hsave').onclick = (e) => {
       if (!photos.length) { e.preventDefault(); document.getElementById('hpg-err').textContent = 'Ohne Foto geht es nicht: Die Fotos klären später, ob ein Schaden schon da war.'; return; }
       S.documentHandover(b.id, kind, photos.slice(), document.getElementById('hn').value.trim());
@@ -889,21 +984,12 @@
       <div class="field"><label for="dn">Was ist kaputt?</label>
         <textarea id="dn" maxlength="500" placeholder="${isOwner ? 'Was fehlt oder ist beschädigt? Was kostet die Reparatur?' : 'Was ist passiert? Seit wann geht es nicht mehr?'}"></textarea><span class="err" id="dn-err"></span></div>
       ${isOwner ? `<div class="field"><label for="da">Schaden in Euro</label><input type="number" id="da" min="1" max="5000" inputmode="numeric" placeholder="z. B. 40"><span class="err" id="da-err"></span></div>` : ''}
-      <p class="hint">${isOwner ? `Die Kaution deckt den Schaden, der Rest geht an ${esc(firstName(other.name))} zurück. Widerspricht ${esc(firstName(other.name))}, prüft Toolloop Fotos und Chat.`
+      <p class="hint">${isOwner ? `${b.deposit ? 'Den Betrag kannst du mit der Kaution verrechnen.' : 'Es ist keine Kaution vereinbart.'} Widerspricht ${esc(firstName(other.name))}, prüft das Toolloop-Team Fotos, Chat und Mietvertrag.`
         : `Ohne eigenes Verschulden bekommst du die nicht genutzten Tage zurück (jetzt ${euro(S.refundFor(b))}). Bring das Werkzeug zurück.`}
         Das Werkzeug wird gesperrt, spätere Mieten werden kostenlos storniert.</p>
       <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="dok">Melden</button></div>
     </form>`;
-    function renderDP() {
-      document.getElementById('dpg').innerHTML =
-        photos.map((src, i) => `<div class="pg-item"><img src="${src}" alt="Schadensfoto ${i + 1}"><button type="button" class="pg-del" data-ddel="${i}" aria-label="Foto ${i + 1} entfernen">${icon('x', 16)}</button></div>`).join('') +
-        (photos.length < 4 ? `<label class="pg-add">${icon('camera', 24)}<span>${photos.length ? 'Weiteres Foto' : 'Foto aufnehmen'}</span><input type="file" id="dphoto" accept="image/*" capture="environment" multiple class="sr-only"></label>` : '');
-      dlg.querySelectorAll('[data-ddel]').forEach((x) => { x.onclick = () => { photos.splice(+x.dataset.ddel, 1); renderDP(); }; });
-      const input = document.getElementById('dphoto');
-      if (input) input.onchange = (e) => [...e.target.files].slice(0, 4 - photos.length).forEach((file) =>
-        resizeImage(file, 720, (data) => { if (photos.length < 4) photos.push(data); document.getElementById('dpg-err').textContent = ''; renderDP(); }));
-    }
-    renderDP();
+    photoPicker(document.getElementById('dpg'), { photos, size: 720, alt: 'Schadensfoto', onChange: () => { document.getElementById('dpg-err').textContent = ''; } });
     document.getElementById('dok').onclick = (e) => {
       const note = document.getElementById('dn').value.trim();
       const amount = isOwner ? Math.round(+document.getElementById('da').value) : null;
@@ -955,6 +1041,119 @@
       S.confirmPayment(bookingId, amount, dlg.querySelector('input[name=pm]:checked').value);
       toast('Zahlung bestätigt');
       setTimeout(render, 0);
+    };
+    dlg.showModal();
+  }
+
+  // Zustimmung zum Mietvertrag: Vermieter beim Bestätigen, Mieter bei der Übergabe (E16)
+  function openConsent(id, status) {
+    const b = S.booking(id), t = S.tool(b.toolId), asOwner = status === 'bestaetigt';
+    const other = S.user(asOwner ? b.renterId : b.ownerId);
+    const dlg = document.getElementById('dlg');
+    dlg.setAttribute('aria-label', 'Mietvertrag zustimmen');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>${asOwner ? 'Anfrage bestätigen' : 'Übergabe bestätigen'}</h2>
+      <p class="hint">${esc(t.title)} · ${fmtDate(b.start)} – ${fmtDate(b.end)} · ${euro(b.total)}${b.deposit ? ' · Kaution ' + euro(b.deposit) : ''}</p>
+      <p>${asOwner ? `Mit der Zusage schließt du einen Mietvertrag mit ${esc(other.name.replace(/\.$/, ''))}. ${esc(firstName(other.name))} stimmt ihm bei der Übergabe zu.`
+        : `Du hast die Fotos geprüft und das Werkzeug in diesem Zustand bekommen. Damit stimmst du dem Mietvertrag mit ${esc(other.name)} zu.`}</p>
+      <p><a href="#vertrag-${b.id}" target="_blank" rel="noopener">${icon('doc', 16)} Mietvertrag lesen</a> <span class="hint">(neuer Tab)</span></p>
+      <label class="check"><input type="checkbox" id="cacc"> <span>Ich habe den Mietvertrag gelesen und stimme ihm zu.</span></label>
+      <p class="err" id="cerr" role="alert"></p>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="cok">Zustimmen und bestätigen</button></div>
+    </form>`;
+    const $ok = document.getElementById('cok');
+    $ok.onclick = async (e) => {
+      e.preventDefault();
+      if (!document.getElementById('cacc').checked) { document.getElementById('cerr').textContent = 'Bitte stimme dem Mietvertrag zu.'; return; }
+      $ok.disabled = true;
+      const err = await S.act('setBookingStatus', { id, status, contractAccepted: true });
+      if (err) { document.getElementById('cerr').textContent = err; $ok.disabled = false; return; }
+      dlg.close();
+      toast(asOwner ? 'Anfrage bestätigt, der Mietvertrag ist angelegt' : 'Übergabe bestätigt. Die Miete läuft.');
+      render();
+    };
+    dlg.showModal();
+  }
+
+  // Kaution von Hand (S2, E15): erhalten, zurückgeben, widersprechen
+  function openDeposit(id, act) {
+    const b = S.booking(id), t = S.tool(b.toolId);
+    const other = S.user(act === 'dep-dispute' ? b.ownerId : b.renterId);
+    const dlg = document.getElementById('dlg');
+    const head = `<p class="hint">${esc(t.title)} · ${fmtDate(b.start)} – ${fmtDate(b.end)} · Kaution ${euro(b.deposit)}</p>`;
+    let body = '', step = '';
+    if (act === 'dep-in') {
+      step = 'erhalten';
+      body = `<h2>Kaution von ${esc(other.name)} erhalten?</h2>${head}<p class="hint">Toolloop zieht kein Geld ein. Du bestätigst nur, dass ${esc(firstName(other.name))} dir ${euro(b.deposit)} gegeben hat. Nach der Rückgabe zahlst du sie zurück.</p>`;
+    } else if (act === 'dep-out') {
+      step = 'zurueck';
+      body = `<h2>Kaution zurückgeben</h2>${head}
+        <div class="field"><label for="dk">Davon einbehalten (Euro)</label><input type="number" id="dk" min="0" max="${b.deposit}" step="1" inputmode="numeric" value="0"></div>
+        <div class="field" id="dr-wrap" hidden><label for="dr">Grund für den Einbehalt</label><textarea id="dr" maxlength="300" placeholder="z. B. Akku defekt, Ersatz kostet 30 €"></textarea></div>
+        <p class="hint" id="dsum">${esc(firstName(other.name))} bekommt ${euro(b.deposit)} zurück.</p>
+        <p class="hint">Einbehalten darfst du nur für einen Schaden, einen Verlust oder eine Verspätung, die ${esc(firstName(other.name))} zu vertreten hat (Mietvertrag, Punkt 5). ${esc(firstName(other.name))} kann widersprechen; dann prüft das Toolloop-Team.</p>`;
+    } else {
+      step = 'widerspruch';
+      const r = (b.depositState || {}).returned || {};
+      body = `<h2>Einbehalt widersprechen</h2>${head}<p>${esc(other.name)} hat ${euro(r.kept || 0)} einbehalten: „${esc(r.reason || '')}“</p>
+        <div class="field"><label for="dn">Warum bist du nicht einverstanden?</label><textarea id="dn" maxlength="300"></textarea></div>
+        <p class="hint">Das Toolloop-Team sieht sich Fotos, Chat und Mietvertrag an und schreibt euch beiden. Die Empfehlung ist nicht bindend.</p>`;
+    }
+    dlg.innerHTML = `<form method="dialog">${body}<p class="err" id="derr" role="alert"></p>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-primary" style="flex:1" value="ok" id="dok2">${act === 'dep-in' ? 'Erhalt bestätigen' : act === 'dep-out' ? 'Rückgabe bestätigen' : 'Widersprechen'}</button></div></form>`;
+    const $k = document.getElementById('dk');
+    if ($k) $k.oninput = () => {
+      const k = Math.max(0, Math.min(b.deposit, Math.round(+$k.value || 0)));
+      document.getElementById('dr-wrap').hidden = !k;
+      document.getElementById('dsum').textContent = `${firstName(other.name)} bekommt ${euro(b.deposit - k)} zurück${k ? `, ${euro(k)} behältst du ein` : ''}.`;
+    };
+    const $ok = document.getElementById('dok2');
+    $ok.onclick = async (e) => {
+      e.preventDefault();
+      const payload = { id, step };
+      if ($k) { payload.kept = Math.round(+$k.value || 0); payload.reason = document.getElementById('dr').value.trim(); }
+      if (step === 'widerspruch') payload.note = document.getElementById('dn').value.trim();
+      $ok.disabled = true;
+      const err = await S.act('deposit', payload);
+      if (err) { document.getElementById('derr').textContent = err; $ok.disabled = false; return; }
+      dlg.close();
+      toast({ erhalten: 'Kaution als erhalten vermerkt', zurueck: 'Rückgabe der Kaution vermerkt', widerspruch: 'Widerspruch ist beim Toolloop-Team' }[step]);
+      render();
+    };
+    dlg.showModal();
+  }
+
+  // Verlust, Diebstahl, Nichtrückgabe melden (S3, E15)
+  function openLoss(id) {
+    const b = S.booking(id), t = S.tool(b.toolId), asOwner = b.ownerId === S.me().id;
+    const other = S.user(asOwner ? b.renterId : b.ownerId);
+    const dlg = document.getElementById('dlg');
+    dlg.setAttribute('aria-label', asOwner ? 'Nichtrückgabe melden' : 'Verlust oder Diebstahl melden');
+    dlg.innerHTML = `<form method="dialog">
+      <h2>${asOwner ? 'Werkzeug kommt nicht zurück' : 'Verloren oder gestohlen'}</h2>
+      <p class="hint">${esc(t.title)} · Rückgabe ${S.isLate(b) ? 'war' : 'ist'} am ${fmtDate(b.end)}</p>
+      ${asOwner ? `<p>Schreib ${esc(firstName(other.name))} zuerst im Chat. Kommt keine Antwort, melde es hier.</p>`
+        : `<fieldset class="field"><legend>Was ist passiert?</legend><div class="seg"><input type="radio" name="lk" id="lk-g" value="gestohlen" checked><label for="lk-g">Gestohlen</label><input type="radio" name="lk" id="lk-v" value="verloren"><label for="lk-v">Verloren</label></div></fieldset>`}
+      <div class="field"><label for="ln">${asOwner ? 'Was ist bisher passiert?' : 'Wann und wo?'}</label><textarea id="ln" maxlength="500" placeholder="${asOwner ? 'z. B. seit drei Tagen keine Antwort im Chat' : 'z. B. aus dem Auto in der Tiefgarage, gestern Abend'}"></textarea></div>
+      <div class="field"><label for="lp">Aktenzeichen der Polizei <span class="hint">(${asOwner ? 'falls du Anzeige erstattet hast' : 'bei Diebstahl bitte anzeigen'})</span></label><input type="text" id="lp" maxlength="40"></div>
+      <p class="hint">${asOwner
+        ? `Danach ist das Werkzeug gesperrt, spätere Mieten werden kostenlos storniert. ${esc(firstName(other.name))} kann nichts Neues mieten, bis der Fall geklärt ist. Das Toolloop-Team prüft und kann das Konto sperren. ${b.deposit ? 'Die Kaution kannst du einbehalten.' : ''}`
+        : `Danach ist das Werkzeug gesperrt, spätere Mieten werden kostenlos storniert. Nach dem Mietvertrag haftest du bis zum Zeitwert, soweit du den Verlust zu vertreten hast. ${b.deposit ? 'Die Kaution kann dafür einbehalten werden.' : ''} Eine Versicherung gibt es in der Testphase nicht.`}</p>
+      <p class="err" id="lerr2" role="alert"></p>
+      <div class="row-btns"><button class="btn btn-ghost" value="cancel" formnovalidate>Abbrechen</button><button class="btn btn-dark" style="flex:1" value="ok" id="lok">Melden</button></div>
+    </form>`;
+    const $ok = document.getElementById('lok');
+    $ok.onclick = async (e) => {
+      e.preventDefault();
+      const kind = asOwner ? 'nicht_zurueck' : dlg.querySelector('input[name=lk]:checked').value;
+      const note = document.getElementById('ln').value.trim();
+      if (note.length < 5) { document.getElementById('lerr2').textContent = 'Beschreib kurz, was passiert ist.'; return; }
+      $ok.disabled = true;
+      const err = await S.act('reportLoss', { id, kind, note, policeRef: document.getElementById('lp').value.trim() });
+      if (err) { document.getElementById('lerr2').textContent = err; $ok.disabled = false; return; }
+      dlg.close();
+      toast('Gemeldet. Das Werkzeug ist gesperrt, das Toolloop-Team ist informiert.');
+      render();
     };
     dlg.showModal();
   }
@@ -1014,7 +1213,8 @@
           <div><dt>${tools.length === 1 ? 'Inserat' : 'Inserate'}</dt><dd>${tools.length}</dd></div>
           <div><dt>vermietet</dt><dd>${rentals}×</dd></div>
         </dl>
-        ${own ? `<a class="list-link" href="#gemerkt">${icon('heart', 20)}<span>Gemerkt</span><span class="meta">${favs}</span>${icon('next', 18)}</a>` : ''}
+        ${own ? `<a class="list-link" href="#gemerkt">${icon('heart', 20)}<span>Gemerkt</span><span class="meta">${favs}</span>${icon('next', 18)}</a>
+        <a class="list-link" href="#hilfe">${icon('help', 20)}<span>So funktioniert Toolloop</span>${icon('next', 18)}</a>` : ''}
         <section class="ad-section"><h2>${own ? 'Deine Inserate' : 'Inserate von ' + esc(firstName(u.name))}</h2>
         ${tools.length ? `<div class="grid">${tools.map((t) => itemCard(t)).join('')}</div>`
           : `<div class="empty"><p>${own ? 'Du hast noch nichts eingestellt.' : 'Keine Inserate.'}</p>${own ? '<a class="btn btn-dark btn-sm" href="#einstellen">Werkzeug einstellen</a>' : ''}</div>`}</section>
@@ -1022,7 +1222,13 @@
           ${r.count ? r.list.slice().reverse().slice(0, 8).map(reviewHTML).join('') : '<p class="hint">Noch keine Bewertungen.</p>'}</section>
         ${own && S.isReal() ? `
         <section class="ad-section">
-          <p class="hint">Angemeldet mit deiner E-Mail-Adresse. Toolloop ist in der Testphase. <a href="#rechtliches">Nutzungsbedingungen, Datenschutz, Impressum</a></p>
+          <dl class="account-box">
+            <div><dt>E-Mail</dt><dd>${esc(acct().email || '')} · ${acct().verified ? 'bestätigt' : '<b>noch nicht bestätigt</b>'}</dd></div>
+            <div><dt>Name im Mietvertrag</dt><dd>${esc(acct().fullName || '–')}</dd></div>
+          </dl>
+          ${verifyBanner()}
+          <a class="list-link" href="#passwort">${icon('key', 20)}<span>Passwort ändern</span>${icon('next', 18)}</a>
+          <p class="hint">Toolloop ist in der Testphase. <a href="#rechtliches">Nutzungsbedingungen, Datenschutz, Impressum</a></p>
           <div class="booking-actions"><button class="btn btn-ghost btn-sm" id="out">Abmelden</button></div>
         </section>` : own ? `
         <section class="demo-box">
@@ -1077,6 +1283,306 @@
     };
   }
 
+  // ---------- Konto: E-Mail bestätigen, Passwort vergessen (M3, M4) ----------
+  function verifyBanner() {
+    if (!S.isReal() || acct().verified) return '';
+    const sim = acct().mailMode === 'simuliert';
+    return `<div class="verify-banner" role="status">${icon('mail', 22)}<div>
+      <b>Bitte bestätige deine E-Mail-Adresse.</b>
+      <span>Wir haben einen Link an ${esc(acct().email)} geschickt. Erst danach kannst du anfragen, einstellen und Nachrichten schreiben.${sim ? ' <i>Testbetrieb: Der Mailversand ist noch nicht eingerichtet. Die Mail steht im Entwicklerbereich unter /admin.</i>' : ''}</span>
+      <button class="btn btn-ghost btn-sm" data-resend>Link noch einmal senden</button></div></div>`;
+  }
+  $app.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-resend]');
+    if (!b) return;
+    b.disabled = true;
+    const r = await S.account('resend');
+    toast(r.error || 'Link ist unterwegs. Schau auch im Spam-Ordner nach.');
+    setTimeout(() => { b.disabled = false; }, 60000);
+  });
+
+  async function screenVerify(token) {
+    $app.innerHTML = `<div class="screen login"><div class="backbar"><h1>E-Mail bestätigen</h1></div><p class="hint">Einen Moment …</p></div>`;
+    const r = await S.account('verify', { token: token || '' });
+    const loggedIn = S.mode === 'server';
+    $app.innerHTML = `<div class="screen login">
+      <div class="backbar"><h1>${r.error ? 'Das hat nicht geklappt' : 'E-Mail bestätigt'}</h1></div>
+      <div class="result-box ${r.error ? 'bad' : 'good'}">${icon(r.error ? 'alert' : 'mail', 28)}<p>${r.error ? esc(r.error) : `Danke, ${esc(r.data.name)}! Deine Adresse ist bestätigt. Du kannst jetzt Werkzeug anfragen, einstellen und Nachrichten schreiben.`}</p></div>
+      <a class="btn btn-primary btn-block" href="${loggedIn ? '#start' : '#anmelden'}">${loggedIn ? 'Zur Startseite' : 'Anmelden'}</a></div>`;
+    if (!r.error) S.log('app_opened', { mode: 'verified' });
+  }
+
+  function screenPassword(token) {
+    const loggedIn = S.mode === 'server';
+    if (!token) {
+      $app.innerHTML = `<div class="screen login">
+        <div class="backbar"><a class="icon-btn" href="${loggedIn ? '#profil' : '#anmelden'}" aria-label="Zurück">${icon('back')}</a><h1>${loggedIn ? 'Passwort ändern' : 'Passwort vergessen'}</h1></div>
+        <p class="hint">Wir schicken dir einen Link, mit dem du ein neues Passwort festlegst. Er gilt zwei Stunden.</p>
+        <form class="auth-form" id="pf" novalidate>
+          ${authField('pe', 'E-Mail', 'email', `autocomplete="email" value="${esc(acct().email || '')}"`)}
+          <p class="err" id="perr" role="alert"></p>
+          <button class="btn btn-primary btn-block" id="pbtn">Link schicken</button>
+        </form></div>`;
+      document.getElementById('pf').onsubmit = async (e) => {
+        e.preventDefault();
+        const email = document.getElementById('pe').value.trim();
+        if (!/^\S+@\S+\.\S+$/.test(email)) { document.getElementById('perr').textContent = 'Bitte gib deine E-Mail-Adresse an.'; return; }
+        document.getElementById('pbtn').disabled = true;
+        const r = await S.account('forgot', { email });
+        if (r.error) { document.getElementById('perr').textContent = r.error; document.getElementById('pbtn').disabled = false; return; }
+        $app.querySelector('.auth-form').outerHTML = `<div class="result-box good">${icon('mail', 28)}<p>Wenn es zu ${esc(email)} ein Konto gibt, ist der Link unterwegs. Schau auch im Spam-Ordner nach.</p></div>`;
+      };
+      return;
+    }
+    $app.innerHTML = `<div class="screen login">
+      <div class="backbar"><h1>Neues Passwort</h1></div>
+      <form class="auth-form" id="nf" novalidate>
+        ${authField('np', 'Neues Passwort <span class="hint">(mindestens 8 Zeichen)</span>', 'password', 'autocomplete="new-password" minlength="8"')}
+        ${authField('np2', 'Noch einmal', 'password', 'autocomplete="new-password"')}
+        <p class="err" id="nerr" role="alert"></p>
+        <button class="btn btn-primary btn-block" id="nbtn">Passwort speichern</button>
+      </form></div>`;
+    document.getElementById('nf').onsubmit = async (e) => {
+      e.preventDefault();
+      const pw = document.getElementById('np').value, $err = document.getElementById('nerr');
+      if (pw.length < 8) { $err.textContent = 'Das Passwort braucht mindestens 8 Zeichen.'; return; }
+      if (pw !== document.getElementById('np2').value) { $err.textContent = 'Die beiden Passwörter sind nicht gleich.'; return; }
+      document.getElementById('nbtn').disabled = true;
+      const r = await S.account('reset', { token, password: pw });
+      if (r.error) { $err.textContent = r.error; document.getElementById('nbtn').disabled = false; return; }
+      toast('Neues Passwort gespeichert. Du bist angemeldet.');
+      go('#start');
+    };
+  }
+
+  // ---------- Mietvertrag (V4, E16) ----------
+  async function screenContract(id) {
+    const b = S.booking(id);
+    $app.innerHTML = `<div class="screen contract"><div class="backbar"><a class="icon-btn" href="#buchungen-${b && b.ownerId === S.me().id ? 'vermieten' : 'mieten'}" aria-label="Zurück">${icon('back')}</a><h1>Mietvertrag</h1></div><p class="hint">Lade den Vertrag …</p></div>`;
+    const r = await S.contract(id);
+    if (currentRoute !== 'vertrag') return;
+    if (r.error) { $app.querySelector('.hint').textContent = r.error; return; }
+    const c = r.data;
+    const when = (x) => (x ? new Date(x.at).toLocaleString('de-DE', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : null);
+    const blocks = c.text.split('\n\n');
+    $app.querySelector('.contract').innerHTML = `
+      <div class="backbar no-print"><a class="icon-btn" href="#buchungen-${b && b.ownerId === S.me().id ? 'vermieten' : 'mieten'}" aria-label="Zurück">${icon('back')}</a><h1>Mietvertrag</h1>
+        <button class="btn btn-ghost btn-sm" id="print">Drucken oder als PDF</button></div>
+      ${c.draft ? '<p class="draft no-print">Noch nicht zugestimmt: So sieht der Vertrag aus, wenn der Vermieter die Anfrage bestätigt.</p>' : ''}
+      <article class="contract-doc">
+        <h2>${esc(blocks[0])}</h2>
+        <p class="contract-sub">${esc(blocks[1]).replace(/\n/g, '<br>')}</p>
+        ${blocks.slice(2).map((p) => { const [h, ...rest] = p.split('\n'); return `<section><h3>${esc(h)}</h3><p>${esc(rest.join('\n')).replace(/\n/g, '<br>')}</p></section>`; }).join('')}
+        ${c.addenda.length ? `<section><h3>Nachträge</h3>${c.addenda.map((a) => `<p>${esc(a.text)} (${when(a)})</p>`).join('')}</section>` : ''}
+        <section class="contract-sign"><h3>Zustimmung in der App</h3>
+          <dl><div><dt>Vermieter</dt><dd>${c.owner ? 'zugestimmt am ' + when(c.owner) : 'noch nicht zugestimmt'}</dd></div>
+          <div><dt>Mieter</dt><dd>${c.renter ? 'zugestimmt am ' + when(c.renter) : 'noch nicht zugestimmt'}</dd></div></dl>
+          <p class="hint">Prüfsumme dieser Fassung: <code>${esc(c.hash.slice(0, 16))}</code></p></section>
+      </article>`;
+    document.getElementById('print').onclick = () => window.print();
+  }
+
+  // ---------- Startseite nach der Anmeldung (I4) ----------
+  const ACTIVE = ['angefragt', 'bestaetigt', 'uebergabe', 'laeuft', 'rueckgabe', 'schaden', 'streitfall'];
+  function screenHome() {
+    const me = S.me();
+    const td = todos();
+    const mine = S.db.bookings.filter((b) => (b.renterId === me.id || b.ownerId === me.id) && ACTIVE.includes(b.status))
+      .sort((a, b) => a.start.localeCompare(b.start));
+    const everBooked = S.db.bookings.some((b) => b.renterId === me.id || b.ownerId === me.id);
+    const ownTools = S.db.tools.filter((t) => t.ownerId === me.id).length;
+    const near = S.search({ query: '', category: '', radius: 5 }).filter(({ tool: t }) => t.ownerId !== me.id).slice(0, 8);
+    const hour = new Date().getHours();
+    const hello = hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Hallo' : 'Guten Abend';
+
+    const todoText = [
+      td.owner ? `${plural(td.owner, 'Anfrage oder Rückgabe', 'Anfragen oder Rückgaben')} als Vermieter` : '',
+      td.renter ? `${plural(td.renter, 'Übergabe', 'Übergaben')} zu bestätigen` : '',
+    ].filter(Boolean).join(' · ');
+
+    const bookingRow = (b) => {
+      const t = S.tool(b.toolId), asOwner = b.ownerId === me.id, late = S.isLate(b);
+      const other = S.user(asOwner ? b.renterId : b.ownerId);
+      return `<a class="home-booking" href="#buchungen-${asOwner ? 'vermieten' : 'mieten'}">
+        ${photoHTML(t, 'thumb')}
+        <span class="hb-text"><b>${esc(t.title)}</b>
+          <span class="meta">${asOwner ? 'an' : 'von'} ${esc(firstName(other.name))} · ${fmtDate(b.start)} – ${fmtDate(b.end)}</span></span>
+        <span class="status ${late ? 'verspaetet' : b.status}">${late ? 'Verspätet' : STATUS_LABEL[b.status]}</span></a>`;
+    };
+
+    $app.innerHTML = `
+      <div class="feed-head home-head">
+        <div class="topbar">
+          <a class="brand" href="#start">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>
+          <a class="pill-loc" href="#profil">${icon('pin', 18)}${esc(me.district)}</a>
+        </div>
+      </div>
+      <div class="screen home">
+        <section class="home-hero">
+          <h1>${hello}, ${esc(firstName(me.name))}.</h1>
+          <p>Was brauchst du heute?</p>
+          <form class="searchfield" role="search" id="hsf">
+            ${icon('search')}
+            <input type="search" id="hq" placeholder="Bohrmaschine, Leiter, Hochdruckreiniger …" aria-label="Werkzeug suchen" autocomplete="off">
+          </form>
+        </section>
+
+        ${verifyBanner()}
+        ${td.all ? `<a class="home-todo" href="#buchungen-${td.owner || !td.renter ? 'vermieten' : 'mieten'}">
+          <span class="ht-no">${td.all}</span><span><b>${td.all === 1 ? 'Eine Sache wartet auf dich' : td.all + ' Dinge warten auf dich'}</b><span class="meta">${todoText}</span></span>${icon('next', 18)}</a>` : ''}
+
+        <div class="home-actions">
+          <a class="home-action" href="#suche">${icon('search', 26)}<b>Werkzeug finden</b><span>Im Umkreis mieten, ab ein paar Euro am Tag</span></a>
+          <a class="home-action dark" href="#einstellen">${icon('plus', 26)}<b>Werkzeug anbieten</b><span>${ownTools ? `Du hast ${plural(ownTools, 'Inserat', 'Inserate')}. Noch eins?` : 'Verdien mit dem, was im Keller liegt'}</span></a>
+        </div>
+
+        <section class="ad-section"><h2>Kategorien</h2>
+          <div class="home-cats">${CATEGORIES.map((c) => `<button class="home-cat" data-hcat="${esc(c)}">${catIcon(c, 26)}<span>${esc(c)}</span></button>`).join('')}</div>
+        </section>
+
+        ${mine.length ? `<section class="ad-section"><div class="sec-head"><h2>Deine laufenden Buchungen</h2><a href="#buchungen-${td.owner || !mine.some((b) => b.renterId === me.id) ? 'vermieten' : 'mieten'}">Alle</a></div>
+          <div class="home-bookings">${mine.slice(0, 4).map(bookingRow).join('')}</div></section>` : ''}
+
+        ${near.length ? `<section class="ad-section"><div class="sec-head"><h2>In deiner Nähe</h2><a href="#suche">Alle ansehen</a></div>
+          <div class="hscroll">${near.map(({ tool: t, dist }) => itemCard(t, dist)).join('')}</div></section>` : ''}
+
+        ${everBooked ? `<a class="list-link" href="#hilfe">${icon('help', 20)}<span>So funktioniert Toolloop</span>${icon('next', 18)}</a>`
+          : `<section class="home-first">
+          <h2>Neu hier? So geht's</h2>
+          <ol class="mini-steps">
+            <li><b>Finden.</b> Such im Umkreis und schau dir Zustand, Preis und Bewertungen an.</li>
+            <li><b>Anfragen.</b> Wähl die Tage. Der Vermieter sagt zu, ihr klärt den Rest im Chat.</li>
+            <li><b>Abholen.</b> Fotos vom Zustand machen, vor Ort bezahlen, pünktlich zurückbringen.</li>
+          </ol>
+          <a class="btn btn-dark btn-sm" href="#hilfe">Ganze Anleitung lesen</a>
+        </section>`}
+        <p class="home-foot">Toolloop ist in der Testphase: keine Gebühr und keine Versicherung. Eine Kaution geht direkt an den Vermieter. <a href="#hilfe-fragen">Häufige Fragen</a> · <a href="#rechtliches">Rechtliches</a></p>
+      </div>`;
+
+    document.getElementById('hsf').onsubmit = (e) => {
+      e.preventDefault();
+      searchState.query = document.getElementById('hq').value.trim();
+      searchState.category = '';
+      go('#suche');
+    };
+    $app.querySelectorAll('[data-hcat]').forEach((b) => {
+      b.onclick = () => { searchState.category = b.dataset.hcat; searchState.query = ''; go('#suche'); };
+    });
+  }
+
+  // ---------- Anleitung: So funktioniert Toolloop (I5) ----------
+  function screenHelp(section) {
+    const loggedOut = S.mode === 'login';
+    (loggedOut ? S.track : S.log)('help_viewed', { section: section || '' });
+    const fee = euro(CFG.protectionFee);
+    const late = dec(S.LATE_FEE_FACTOR || 1.5).replace(',0', '');
+    const steps = (list) => `<ol class="guide-steps">${list.map(([h, p]) => `<li><b>${h}</b><p>${p}</p></li>`).join('')}</ol>`;
+    const faq = (q, a) => `<details class="faq"><summary>${q}</summary><p>${a}</p></details>`;
+    const flow = [
+      ['Angefragt', 'Der Mieter hat Tage gewählt und angefragt.', 'Vermieter: bestätigen und dem Mietvertrag zustimmen, oder ablehnen. Mieter: kann die Anfrage zurückziehen.'],
+      ['Bestätigt', 'Die Miete steht. Ihr verabredet die Übergabe im Chat.', 'Vermieter: bei der Übergabe den Zustand fotografieren.'],
+      ['Übergabe', 'Die Übergabe-Fotos liegen vor.', 'Mieter: Fotos prüfen, dem Mietvertrag zustimmen und die Übergabe bestätigen. Geld und Kaution gehen direkt an den Vermieter.'],
+      ['Läuft', 'Das Werkzeug ist beim Mieter.', 'Mieter: zurückbringen und den Zustand fotografieren, bei Bedarf verlängern oder einen Defekt melden.'],
+      ['Rückgabe', 'Die Rückgabe-Fotos liegen vor.', 'Vermieter: mit der Übergabe vergleichen und bestätigen oder einen Schaden melden.'],
+      ['Abgeschlossen', 'Die Miete ist vorbei.', 'Vermieter: Kaution zurückgeben. Beide: sich gegenseitig bewerten.'],
+    ];
+
+    $app.innerHTML = `<div class="screen guide">
+      <div class="backbar"><a class="icon-btn" href="#start" aria-label="Zurück zur Startseite">${icon('back')}</a><h1>So funktioniert Toolloop</h1></div>
+      <p class="guide-lead">Toolloop bringt Nachbarn zusammen: Wer ein Werkzeug nur kurz braucht, mietet es von jemandem aus dem Stadtteil, statt es zu kaufen. Wer eins im Keller hat, verdient damit ein paar Euro.</p>
+      <nav class="guide-toc" aria-label="Inhalt">
+        <a href="#hilfe-mieten">Mieten</a><a href="#hilfe-vermieten">Vermieten</a><a href="#hilfe-ablauf">Ablauf</a><a href="#hilfe-probleme">Wenn etwas schiefgeht</a><a href="#hilfe-vertrauen">Vertrauen</a><a href="#hilfe-fragen">Fragen</a>
+      </nav>
+
+      <section id="g-mieten" class="guide-sec"><h2>${icon('search', 20)} Werkzeug mieten</h2>
+        ${steps([
+          ['Suchen', 'Gib ein, was du brauchst, oder wähl eine Kategorie. Den Umkreis stellst du zwischen 1 und 15 km ein; über das Kartensymbol siehst du die Treffer auf der Karte.'],
+          ['Inserat ansehen', 'Fotos, Zustand, Preis pro Tag und die Bewertungen des Vermieters. Mit dem Herz merkst du dir ein Werkzeug für später.'],
+          ['Mieten anfragen', 'Tipp erst den Start-, dann den Endtag an. Durchgestrichene Tage sind belegt, markierte Tage sind Puffer zwischen zwei Mieten. Dann wählst du, ob du Schutz bei Schäden möchtest (siehe Fragen), und schickst die Anfrage ab.'],
+          ['Auf die Zusage warten', 'Der Vermieter bestätigt oder lehnt ab. Fragen klärt ihr im Chat, zum Beispiel wann und wo ihr euch trefft.'],
+          ['Abholen und bezahlen', 'Bei der Übergabe fotografiert der Vermieter den Zustand. Du prüfst die Fotos in der App, stimmst dem Mietvertrag zu und bestätigst. Bezahlt wird direkt an den Vermieter, bar oder per PayPal. Hat er eine Kaution festgelegt, gibst du sie ihm dabei.'],
+          ['Zurückbringen', 'Am letzten Tag bringst du das Werkzeug zurück und fotografierst den Zustand. Der Vermieter bestätigt die Rückgabe und gibt dir die Kaution zurück. Danach bewertet ihr euch gegenseitig.'],
+        ])}
+      </section>
+
+      <section id="g-vermieten" class="guide-sec"><h2>${icon('plus', 20)} Werkzeug vermieten</h2>
+        ${steps([
+          ['Einstellen', 'Tipp auf „Einstellen“: bis zu vier Fotos, Titel, Kategorie, Zustand, Preis pro Tag und eine kurze Beschreibung. Leg fest, wie viele Tage Puffer du zwischen zwei Mieten brauchst (0 bis 3, Standard 1), und ob du eine Kaution willst.'],
+          ['Anfragen beantworten', 'Neue Anfragen siehst du unter „Buchungen“ im Reiter „Ich vermiete“ und als Zahl in der Menüleiste; mit bestätigter E-Mail bekommst du auch eine Mail. Mit der Zusage stimmst du dem Mietvertrag zu.'],
+          ['Übergeben', 'Fotografier bei der Übergabe den Zustand. Ohne Foto geht es nicht, denn die Fotos klären später, ob ein Schaden schon da war.'],
+          ['Geld und Kaution bestätigen', 'Hast du das Geld bekommen, tipp auf „Geld erhalten“ und wähl bar, PayPal oder anders. Die Kaution vermerkst du mit „Kaution erhalten“.'],
+          ['Rückgabe prüfen', 'Vergleich die Rückgabe-Fotos mit denen der Übergabe. Passt alles, bestätigst du die Rückgabe und gibst die Kaution zurück. Sonst meldest du einen Schaden und behältst bei Bedarf einen Teil der Kaution ein, mit Grund.'],
+        ])}
+      </section>
+
+      <section id="g-ablauf" class="guide-sec"><h2>${icon('cal', 20)} Ablauf einer Buchung</h2>
+        <p class="hint">Unter „Buchungen“ zeigt jede Buchung ihren Schritt und wer gerade dran ist.</p>
+        <ol class="guide-flow">${flow.map(([st, what, who], i) => `<li><span class="gf-no">${i + 1}</span><div><b>${st}</b><p>${what}</p><p class="gf-who">${who}</p></div></li>`).join('')}</ol>
+      </section>
+
+      <section id="g-probleme" class="guide-sec"><h2>${icon('shield', 20)} Wenn etwas schiefgeht</h2>
+        <div class="guide-cards">
+          <div><h3>Du brauchst es länger</h3><p>Tipp bei der laufenden Miete auf „Verlängern“. Das geht bis zur nächsten Miete inklusive Puffertag, höchstens 14 Tage.</p></div>
+          <div><h3>Es kommt zu spät zurück</h3><p>Die Buchung wird als „Verspätet“ markiert. Die App zeigt eine Verspätungsgebühr von ${late} × Tagespreis je Tag an. Der Puffertag hält die nächste Miete frei.</p></div>
+          <div><h3>Es geht kaputt, ohne dass du etwas dafür kannst</h3><p>Tipp als Mieter auf „Defekt melden“ und mach ein Foto. Erkennt der Vermieter den Defekt an, bekommst du die nicht genutzten Tage zurück.</p></div>
+          <div><h3>Es kommt beschädigt zurück</h3><p>Tipp als Vermieter auf „Schaden melden“, mach Fotos und nenn den Betrag. Der Mieter kann widersprechen; dann sieht sich das Toolloop-Team Fotos und Chat an.</p></div>
+          <div><h3>Es wurde gestohlen oder ist verloren</h3><p>Tipp als Mieter auf „Verloren oder gestohlen“. Zeig einen Diebstahl bei der Polizei an und trag das Aktenzeichen ein. Nach dem Mietvertrag haftest du bis zum Zeitwert, soweit du den Verlust zu vertreten hast; die Kaution kann dafür einbehalten werden.</p></div>
+          <div><h3>Es kommt einfach nicht zurück</h3><p>Ist die Rückgabe überfällig und es kommt keine Antwort im Chat, tipp als Vermieter auf „Nicht zurückgegeben“. Der Mieter kann dann nichts Neues mieten, das Toolloop-Team prüft und kann sein Konto sperren.</p></div>
+          <div><h3>Die Kaution wird einbehalten</h3><p>Der Vermieter muss einen Grund nennen. Bist du nicht einverstanden, tipp auf „Einbehalt widersprechen“. Das Toolloop-Team sieht sich Fotos, Chat und Mietvertrag an und schreibt euch.</p></div>
+          <div><h3>Das Werkzeug wird gesperrt</h3><p>Nach einer Schadensmeldung ist das Werkzeug gesperrt, bis der Vermieter es wieder freigibt. Spätere Mieten werden kostenlos storniert, und die App schlägt ähnliche Werkzeuge in der Nähe vor.</p></div>
+        </div>
+        <p class="guide-note"><b>Testphase:</b> Es gibt noch keine Versicherung. Einen Schaden, Verlust oder eine Verspätungsgebühr klärt ihr nach dem Mietvertrag miteinander, auch über die Kaution. Toolloop hält kein Geld.</p>
+      </section>
+
+      <section id="g-vertrauen" class="guide-sec"><h2>${icon('user', 20)} Vertrauen und Sicherheit</h2>
+        <ul class="guide-list">
+          <li><b>Fotos bei Übergabe und Rückgabe</b> halten den Zustand fest. Beide Seiten bestätigen.</li>
+          <li><b>Bewertungen</b> nach jeder Miete zeigen, auf wen Verlass ist.</li>
+          <li><b>Deine Adresse bleibt privat.</b> Andere sehen nur deinen Stadtteil und eine auf einen halben Kilometer gerundete Entfernung. Auf der Karte ist die Lage verschoben.</li>
+          <li><b>Der Chat</b> läuft in der App, pro Werkzeug und Person. Telefonnummern musst du nicht herausgeben.</li>
+          <li><b>Bestätigte E-Mail:</b> Anfragen, Inserate und Nachrichten gehen erst nach der Bestätigung. So sind hinter den Konten echte Menschen.</li>
+          <li><b>Mietvertrag:</b> Für jede Miete gibt es einen Vertrag zwischen euch beiden, dem ihr in der App zustimmt. Ihr könnt ihn jederzeit ansehen und als PDF speichern.</li>
+          <li><b>Kaution:</b> Der Vermieter kann eine festlegen. Sie geht bei der Übergabe direkt an ihn und kommt nach der Rückgabe zurück.</li>
+        </ul>
+      </section>
+
+      <section id="g-fragen" class="guide-sec"><h2>${icon('help', 20)} Häufige Fragen</h2>
+        ${faq('Was kostet Toolloop?', 'In der Testphase nichts. Du zahlst nur den Mietpreis, den der Vermieter festlegt, und zwar direkt an ihn. Toolloop nimmt keine Gebühr.')}
+        ${faq('Wie bezahle ich?', 'Bei der Übergabe direkt an den Vermieter, bar oder per PayPal. Die App zeigt dir den Betrag. Der Vermieter bestätigt in der App, dass das Geld angekommen ist.')}
+        ${faq('Was ist die Kaution?', 'Ein Betrag, den der Vermieter je Werkzeug festlegen kann. Du gibst ihn bei der Übergabe direkt dem Vermieter, bar oder per PayPal, und bekommst ihn nach der Rückgabe zurück. Einbehalten darf er nur für einen Schaden, einen Verlust oder eine Verspätung, mit Grund. Toolloop hält das Geld nicht.')}
+        ${faq('Gibt es einen Mietvertrag?', 'Ja. Für jede Miete erzeugt Toolloop einen Vertrag zwischen dir und deinem Gegenüber: Werkzeug, Zeitraum, Preis, Kaution, Pflichten, Haftung. Der Vermieter stimmt beim Bestätigen zu, der Mieter bei der Übergabe. Du findest ihn bei der Buchung unter „Mietvertrag“ und kannst ihn als PDF speichern. Der Text ist ein Entwurf für die Testphase.')}
+        ${faq('Was passiert bei Diebstahl?', 'Melde ihn sofort in der App und bei der Polizei. Das Werkzeug wird gesperrt, spätere Mieten werden storniert. Wie viel Ersatz fällig ist, regelt der Mietvertrag: höchstens der Zeitwert, und nur, soweit der Mieter den Verlust zu vertreten hat. Eine Versicherung gibt es in der Testphase nicht.')}
+        ${faq('Warum muss ich meine E-Mail bestätigen?', 'Damit hinter jedem Konto ein echter Mensch steht. Nach der Registrierung schicken wir dir einen Link. Bis du ihn geöffnet hast, kannst du dich umsehen, aber nichts anfragen, einstellen oder schreiben. Keine Mail bekommen? Schau im Spam-Ordner nach oder fordere auf der Startseite einen neuen Link an.')}
+        ${faq('Ich habe mein Passwort vergessen.', 'Tipp bei der Anmeldung auf „Passwort vergessen?“. Wir schicken dir einen Link, der zwei Stunden gilt.')}
+        ${faq('Was ist der „Schutz bei Schäden“?', `Bei der Anfrage wählst du „Ohne Schutz“ oder „Mit Schutz + ${fee}“. Der Schutz soll später Schäden am Werkzeug während der Miete abdecken. In der Testphase gibt es ihn noch nicht, und es wird nichts berechnet. Mit deiner Wahl hilfst du uns zu entscheiden, ob wir ihn anbieten.`)}
+        ${faq('Kann ich eine Anfrage zurückziehen?', 'Ja, solange der Vermieter sie noch nicht bestätigt hat: unter „Buchungen“ auf „Zurückziehen“ tippen. Danach schreibst du dem Vermieter im Chat.')}
+        ${faq('Was ist ein Puffertag?', 'Ein freier Tag zwischen zwei Mieten. Der Vermieter prüft und reinigt das Werkzeug, und kommt es einmal zu spät zurück, ist der nächste Mieter nicht betroffen. Im Kalender sind Puffertage markiert und nicht wählbar.')}
+        ${faq('Warum muss ich Fotos machen?', 'Die Fotos bei Übergabe und Rückgabe zeigen, in welchem Zustand das Werkzeug war. Das schützt beide Seiten, wenn es später Streit über einen Schaden gibt.')}
+        ${faq('Wer sieht meine Daten?', 'Andere sehen deinen Namen, wie du ihn angegeben hast, deinen Stadtteil, deine Inserate und Bewertungen. Deinen Vor- und Nachnamen sieht nur dein Gegenüber im Mietvertrag. E-Mail und Adresse sieht niemand. Mehr unter <a href="#rechtliches">Datenschutz</a>.')}
+        ${faq('Was darf ich anbieten?', 'Werkzeug, das dir gehört und sicher funktioniert. Gibt es eine Bedienungsanleitung, leg sie bei.')}
+        ${faq('Wie lösche ich mein Konto?', 'Schreib uns, dann löschen wir es. Nach dem Ende der Testphase löschen wir alle Konten. Kontakt im <a href="#rechtliches">Impressum</a>.')}
+      </section>
+
+      ${CFG.demoLogin && !S.isReal() ? `<section class="demo-box"><h2>Demo im Seminar</h2>
+        <p class="hint">Alle Personen und Inserate sind Testdaten. Öffne die App in einem zweiten Fenster und melde dich dort als andere Person an. So siehst du Anfrage, Zusage, Übergabe und Nachrichten von beiden Seiten.</p>
+        ${loggedOut ? '<div class="booking-actions"><a class="btn btn-dark btn-sm" href="#demo">Demo mit Testpersonen</a></div>' : ''}</section>` : ''}
+
+      <div class="guide-end">
+        ${loggedOut ? `<a class="btn btn-primary" href="#registrieren-mieten">Werkzeug finden</a><a class="btn btn-dark" href="#registrieren-vermieten">Werkzeug anbieten</a>`
+          : `<a class="btn btn-primary" href="#suche">Werkzeug finden</a><a class="btn btn-dark" href="#einstellen">Werkzeug anbieten</a>`}
+      </div>
+    </div>`;
+
+    if (section) {
+      const el = document.getElementById('g-' + section);
+      if (el) requestAnimationFrame(() => {
+        const top = el.getBoundingClientRect().top + window.scrollY - (window.innerWidth >= 1024 ? 80 : 12);
+        window.scrollTo(0, top);
+        if (section === 'fragen') { const f = el.querySelector('details'); if (f) f.open = true; }
+      });
+    }
+  }
+
   // ---------- Startseite (I1, MVP) ----------
   function screenStart() {
     S.track('landing_viewed', { ref: (document.referrer || '').split('/')[2] || '' });
@@ -1095,11 +1601,12 @@
         <div><span class="step-no">2</span><h2>Anfragen</h2><p>Wähl die Tage und schick eine Anfrage. Der Vermieter sagt zu oder ab, ihr schreibt im Chat.</p></div>
         <div><span class="step-no">3</span><h2>Abholen und zahlen</h2><p>Bei der Übergabe fotografiert ihr den Zustand. Bezahlt wird direkt vor Ort, bar oder per PayPal.</p></div>
       </section>
+      <a class="list-link" href="#hilfe">${icon('help', 20)}<span>So funktioniert Toolloop</span>${icon('next', 18)}</a>
       <section class="landing-note">
         <h2>Testphase</h2>
-        <p>Toolloop ist ein Projekt von Studierenden der DHBW Stuttgart und startet gerade im Testbetrieb. Es gibt noch keine Versicherung und keine Kaution, und Toolloop nimmt keine Gebühr. Wir wollen herausfinden, ob Mieten beim Nachbarn für dich funktioniert.</p>
+        <p>Toolloop ist ein Projekt von Studierenden der DHBW Stuttgart und startet gerade im Testbetrieb. Es gibt noch keine Versicherung, und Toolloop nimmt keine Gebühr. Für jede Miete gibt es einen digitalen Mietvertrag; eine Kaution gibst du direkt dem Vermieter. Wir wollen herausfinden, ob Mieten beim Nachbarn für dich funktioniert.</p>
       </section>
-      <footer class="landing-foot"><a href="#rechtliches">Nutzungsbedingungen · Datenschutz · Impressum</a>${CFG.demoLogin ? ' · <a href="#demo">Demo mit Testpersonen</a>' : ''}</footer>
+      <footer class="landing-foot"><a href="#hilfe">Anleitung</a> · <a href="#rechtliches">Nutzungsbedingungen · Datenschutz · Impressum</a>${CFG.demoLogin ? ' · <a href="#demo">Demo mit Testpersonen</a>' : ''}</footer>
     </div>`;
     $app.querySelectorAll('[data-cta]').forEach((a) => { a.onclick = () => S.track('landing_cta', { cta: a.dataset.cta }); });
   }
@@ -1116,6 +1623,7 @@
       <p class="hint">${intent === 'vermieten' ? 'Danach stellst du gleich dein erstes Werkzeug ein.' : 'Danach siehst du, was es in deiner Nähe gibt.'} Kostenlos, Toolloop nimmt in der Testphase keine Gebühr.</p>
       <form class="auth-form" id="rf" novalidate>
         ${authField('rn', 'Name, wie andere ihn sehen', 'text', 'autocomplete="nickname" maxlength="40" placeholder="z. B. Vorname und erster Buchstabe"')}
+        ${authField('rfull', 'Vor- und Nachname <span class="hint">(steht nur im Mietvertrag)</span>', 'text', 'autocomplete="name" maxlength="80"')}
         ${authField('re', 'E-Mail', 'email', 'autocomplete="email" maxlength="120"')}
         ${authField('rp', 'Passwort <span class="hint">(mindestens 8 Zeichen)</span>', 'password', 'autocomplete="new-password" minlength="8"')}
         <div class="field"><label for="rd">Stadtteil</label><select id="rd"><option value="">Bitte wählen</option>${CFG.districts.map((d) => `<option>${esc(d)}</option>`).join('')}</select>
@@ -1130,13 +1638,20 @@
       e.preventDefault();
       const v = (id) => document.getElementById(id).value.trim();
       const $err = document.getElementById('rerr'), $btn = document.getElementById('rbtn');
-      $btn.disabled = true; $err.textContent = '';
-      const err = await S.register({ name: v('rn'), email: v('re'), password: document.getElementById('rp').value, district: v('rd'),
+      $err.textContent = '';
+      const full = v('rfull').split(/\s+/).filter(Boolean);
+      if (full.length < 2 || v('rfull').length < 5) {
+        $err.textContent = 'Bitte gib Vor- und Nachnamen an, z. B. „Lina Schmidt“. Er steht nur im Mietvertrag.';
+        document.getElementById('rfull').focus();
+        return;
+      }
+      $btn.disabled = true;
+      const err = await S.register({ name: v('rn'), fullName: v('rfull'), email: v('re'), password: document.getElementById('rp').value, district: v('rd'),
         terms: document.getElementById('rt').checked, adult: document.getElementById('ra').checked, intent });
       $btn.disabled = false;
       if (err) { $err.textContent = err; return; }
-      toast('Willkommen bei Toolloop, ' + firstName(S.me().name) + '!');
-      go(intent === 'vermieten' ? '#einstellen' : '#suche');
+      toast('Willkommen, ' + firstName(S.me().name) + '! Bitte bestätige noch deine E-Mail.');
+      go('#start');
     };
   }
 
@@ -1148,7 +1663,7 @@
         ${authField('lp', 'Passwort', 'password', 'autocomplete="current-password"')}
         <p class="err" id="lerr" role="alert"></p>
         <button class="btn btn-primary btn-block" id="lbtn">Anmelden</button>
-        <p class="hint">Noch kein Konto? <a href="#registrieren-mieten">Konto anlegen</a>. Passwort vergessen? Schreib uns (Kontakt im <a href="#rechtliches">Impressum</a>).</p>
+        <p class="hint">Noch kein Konto? <a href="#registrieren-mieten">Konto anlegen</a>. <a href="#passwort">Passwort vergessen?</a></p>
       </form></div>`;
     document.getElementById('lf').onsubmit = async (e) => {
       e.preventDefault();
@@ -1158,7 +1673,7 @@
       $btn.disabled = false;
       if (err) { $err.textContent = err; return; }
       toast('Angemeldet als ' + S.me().name);
-      go('#suche');
+      go('#start');
     };
   }
 
@@ -1172,14 +1687,16 @@
       <section><h2>Nutzungsbedingungen</h2><ol>
         <li>Toolloop vermittelt Mieten von Werkzeug zwischen Privatpersonen. Der Mietvertrag kommt nur zwischen Mieter und Vermieter zustande; Toolloop ist nicht Vertragspartei.</li>
         <li>Bezahlt wird bei der Übergabe direkt an den Vermieter, bar oder per PayPal. Toolloop zieht kein Geld ein und nimmt in der Testphase keine Gebühr.</li>
-        <li>In der Testphase gibt es keine Versicherung, keinen Schutz und keine Kaution. Schäden klären Mieter und Vermieter direkt miteinander. Die Fotos bei Übergabe und Rückgabe helfen dabei.</li>
+        <li>Für jede Miete erzeugt Toolloop einen Mietvertrag zwischen Mieter und Vermieter, dem beide in der App zustimmen. Legt der Vermieter eine Kaution fest, gibt der Mieter sie ihm bei der Übergabe direkt; Toolloop hält kein Geld.</li>
+        <li>In der Testphase gibt es keine Versicherung. Schäden, Verlust und Diebstahl klären Mieter und Vermieter nach dem Mietvertrag miteinander; die Fotos bei Übergabe und Rückgabe helfen dabei. Auf Wunsch prüft das Toolloop-Team und gibt eine Empfehlung.</li>
+        <li>Ein Konto ist erst nach der Bestätigung der E-Mail-Adresse voll nutzbar. Wer ein Werkzeug nicht zurückgibt oder gegen diese Bedingungen verstößt, kann gesperrt werden.</li>
         <li>Vermieter bieten nur Werkzeug an, das ihnen gehört und sicher funktioniert, und legen die Bedienungsanleitung bei, wenn es eine gibt.</li>
         <li>Mieter gehen sorgfältig mit dem Werkzeug um und bringen es pünktlich und sauber zurück.</li>
         <li>Mitmachen darf, wer mindestens 18 Jahre alt ist. Pro Person ein Konto.</li>
         <li>Die Testphase kann jederzeit enden. Wir sagen vorher Bescheid.</li>
       </ol></section>
       <section><h2>Datenschutz</h2>
-        <p>Wir speichern, was du angibst: Name, E-Mail, Stadtteil, Inserate mit Fotos, Buchungen, Nachrichten und Bewertungen. Dein Passwort speichern wir nur verschlüsselt (als Hash). Deine Lage speichern wir nur ungefähr; andere sehen den Stadtteil und eine gerundete Entfernung.</p>
+        <p>Wir speichern, was du angibst: Name, Vor- und Nachname (nur für den Mietvertrag mit deinem Gegenüber), E-Mail, Stadtteil, Inserate mit Fotos, Buchungen, Nachrichten und Bewertungen. Dein Passwort speichern wir nur verschlüsselt (als Hash). Deine Lage speichern wir nur ungefähr; andere sehen den Stadtteil und eine gerundete Entfernung.</p>
         <p>Wir zeichnen auf, was in der App passiert (zum Beispiel Suchen, Anfragen, Schutz-Wahl, bestätigte Zahlungen), um im Seminar auszuwerten, ob Toolloop funktioniert. Ausgewertet wird nur in Summen, nicht pro Person. Es gibt keine Werbung und keine Weitergabe an Dritte.</p>
         <p>Gespeichert wird bei: <span class="todo">[Hosting-Anbieter und Serverstandort, vom Team zu ergänzen]</span>. Schriften lädt die Seite von Google Fonts.</p>
         <p>Du kannst jederzeit Auskunft oder die Löschung deines Kontos verlangen: <span class="todo">[Kontakt-E-Mail, vom Team zu ergänzen]</span>. Nach dem Ende der Testphase löschen wir alle Konten.</p>
@@ -1203,7 +1720,7 @@
       <span class="avatar">${initials(u.name)}</span><span><b>${esc(u.name)}</b><span class="meta">${esc(u.district)}</span></span>${icon('next', 18)}</button></li>`).join('')
       || '<li class="hint">Der Server liefert keine Testpersonen.</li>';
     document.querySelectorAll('.login-btn').forEach((b) => {
-      b.onclick = async () => { b.disabled = true; await S.login(b.dataset.id); go('#suche'); toast('Angemeldet als ' + S.me().name); };
+      b.onclick = async () => { b.disabled = true; await S.login(b.dataset.id); go('#start'); toast('Angemeldet als ' + S.me().name); };
     });
   }
 
@@ -1216,29 +1733,34 @@
     const td = todos(), req = td.all, unread = S.unreadCount();
     const badge = (n, label) => (n ? `<span class="badge" aria-label="${label}">${n}</span>` : '');
     const items = [
+      ['start', 'Start', icon('home', 24)],
       ['suche', 'Suchen', icon('search', 24)],
       ['nachrichten', 'Nachrichten', icon('chat', 24) + badge(unread, unread === 1 ? 'eine ungelesene Unterhaltung' : unread + ' ungelesene Unterhaltungen')],
       ['einstellen', 'Einstellen', `<span class="plus">${icon('plus', 22)}</span>`],
       ['buchungen', 'Buchungen', icon('cal', 24) + badge(req, req === 1 ? 'eine Buchung wartet auf dich' : req + ' Buchungen warten auf dich')],
       ['profil', 'Profil', icon('user', 24)],
     ];
-    $nav.innerHTML = `<a class="nav-brand" href="#suche" aria-label="Toolloop Startseite">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>` + items.map(([k, label, ic]) =>
+    $nav.innerHTML = `<a class="nav-brand" href="#start" aria-label="Toolloop Startseite">${LOGO}<span class="brand-word">Tool<span>loop</span></span></a>` + items.map(([k, label, ic]) =>
       `<a href="#${k}${k === 'buchungen' ? (td.owner || !td.renter ? '-vermieten' : '-mieten') : ''}" ${active === k ? 'aria-current="page"' : ''}><span class="nav-ic">${ic}</span><span>${label}</span></a>`).join('');
   }
 
   let currentRoute = null;
   function render() {
-    let [route, a, b] = (location.hash.replace(/^#/, '') || (S.mode === 'login' ? 'start' : 'suche')).split('-');
-    const PUBLIC = ['start', 'registrieren', 'anmelden', 'demo', 'login', 'rechtliches'];
+    let [route, a, b] = (location.hash.replace(/^#/, '') || 'start').split('-');
+    const PUBLIC = ['start', 'registrieren', 'anmelden', 'demo', 'login', 'rechtliches', 'hilfe', 'bestaetigen', 'passwort'];
     if (S.mode === 'login') { if (!PUBLIC.includes(route)) route = 'start'; if (route === 'login') route = CFG.demoLogin ? 'demo' : 'start'; }
-    else if (PUBLIC.includes(route) && route !== 'rechtliches') route = 'suche';
+    else if (PUBLIC.includes(route) && !['rechtliches', 'hilfe', 'start', 'bestaetigen', 'passwort'].includes(route)) route = 'start';
     document.body.dataset.auth = S.mode === 'login' ? 'out' : 'in';
     currentRoute = route;
-    const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil' }[route] || route;
+    const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil', hilfe: 'start', rechtliches: 'profil', vertrag: 'buchungen', passwort: 'profil', bestaetigen: 'start' }[route] || route;
     document.body.dataset.route = route;
     renderNav(navKey);
     switch (route) {
-      case 'start': screenStart(); break;
+      case 'start': if (S.mode === 'login') screenStart(); else screenHome(); break;
+      case 'hilfe': screenHelp(a); break;
+      case 'bestaetigen': screenVerify(a); break;
+      case 'passwort': screenPassword(a); break;
+      case 'vertrag': screenContract(a); break;
       case 'registrieren': screenRegister(a); break;
       case 'anmelden': screenSignin(); break;
       case 'demo': if (CFG.demoLogin) screenLogin(); else screenStart(); break;
@@ -1266,7 +1788,7 @@
   // Neue Daten vom Server (andere haben etwas geändert): neu zeichnen, ohne Eingaben zu verlieren
   window.addEventListener('store:changed', () => {
     if (document.getElementById('dlg').open) return;
-    if (['einstellen', 'buchen', 'registrieren', 'anmelden'].includes(currentRoute)) { renderNav(currentRoute === 'buchen' ? 'suche' : currentRoute); return; }
+    if (['einstellen', 'buchen', 'registrieren', 'anmelden', 'passwort', 'bestaetigen', 'vertrag'].includes(currentRoute)) { renderNav(currentRoute === 'buchen' ? 'suche' : currentRoute); return; }
     const el = document.activeElement;
     const keep = el && el.id && 'value' in el ? { id: el.id, value: el.value, pos: el.selectionStart } : null;
     const y = window.scrollY;
@@ -1278,6 +1800,16 @@
     }
   });
   window.addEventListener('store:error', (e) => toast(e.detail));
+
+  // Neue Version auf dem Server: Hinweis „Neu laden“, damit niemand mit einer veralteten Seite weiterarbeitet
+  async function checkVersion() {
+    if (S.mode === 'local' || !CFG.appVersion || document.getElementById('update-bar')) return;
+    const c = await S.config(true).catch(() => null);
+    if (!c || !c.appVersion || c.appVersion === CFG.appVersion) return;
+    document.body.insertAdjacentHTML('afterbegin', `<div id="update-bar" class="update-bar" role="status">Es gibt eine neue Version von Toolloop. <button class="btn btn-sm btn-primary" onclick="location.reload()">Neu laden</button></div>`);
+  }
+  setInterval(checkVersion, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
 
   S.ready.then(async () => {
     if (S.mode !== 'local') CFG = await S.config();
