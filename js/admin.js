@@ -43,7 +43,7 @@
     $main.innerHTML = `
       <div class="head"><h1>Übersicht</h1>
         <label class="inline">Zählen: <select id="scope"><option value="real" ${scope === 'real' ? 'selected' : ''}>nur echte Konten</option><option value="all" ${scope === 'all' ? 'selected' : ''}>alle, auch Testpersonen</option></select></label></div>
-      ${d.mailMode === 'simuliert' ? '<p class="warn">Mailversand ist nicht eingerichtet (BREVO_API_KEY und MAIL_FROM fehlen). Mails werden nur unter „Mails“ gespeichert, nicht verschickt.</p>' : ''}
+      ${d.mailMode === 'simuliert' ? '<p class="warn">Mailversand ist nicht eingerichtet (BREVO_API_KEY und MAIL_FROM fehlen). Mails werden nur unter „Mails“ gespeichert, nicht verschickt. Die Bestätigung der E-Mail ist deshalb ausgesetzt.</p>' : ''}
       ${!d.config.adminToken ? '<p class="warn">Kein ADMIN_TOKEN gesetzt: Dieser Bereich ist nur offen, weil der Server lokal läuft (ALLOW_EXPORT an). Online unbedingt ADMIN_TOKEN setzen.</p>' : ''}
       <div class="tiles">
         <button class="tile" data-go="nutzer"><b>${s.konten}</b><span>Konten (${s.konten_bestaetigt} bestätigt)</span></button>

@@ -1223,7 +1223,7 @@
         ${own && S.isReal() ? `
         <section class="ad-section">
           <dl class="account-box">
-            <div><dt>E-Mail</dt><dd>${esc(acct().email || '')} · ${acct().verified ? 'bestätigt' : '<b>noch nicht bestätigt</b>'}</dd></div>
+            <div><dt>E-Mail</dt><dd>${esc(acct().email || '')} · ${acct().emailConfirmed ? 'bestätigt' : (acct().verified ? 'nicht bestätigt (Testbetrieb ohne Mailversand)' : '<b>noch nicht bestätigt</b>')}</dd></div>
             <div><dt>Name im Mietvertrag</dt><dd>${esc(acct().fullName || '–')}</dd></div>
           </dl>
           ${verifyBanner()}

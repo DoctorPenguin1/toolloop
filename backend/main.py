@@ -183,9 +183,16 @@ def current_user(db: Session = Depends(get_db), x_demo_user: Optional[str] = Hea
     return user
 
 
+def verify_required() -> bool:
+    """Bestätigung der E-Mail nur verlangen, wenn Mails wirklich verschickt werden (M3).
+    Ohne Mailversand (Modus "simuliert") könnte niemand den Link bekommen; dann gilt die Pflicht nicht.
+    Sobald Brevo oder SMTP eingerichtet ist, müssen auch ältere unbestätigte Konten bestätigen."""
+    return mailer.mode() != "simuliert"
+
+
 def require_verified(me: User):
     """Echte Konten dürfen erst nach der Bestätigung der E-Mail anfragen, einstellen und schreiben (M3)."""
-    if me.email and not me.email_verified_at:
+    if me.email and not me.email_verified_at and verify_required():
         fail("Bitte bestätige zuerst deine E-Mail-Adresse. Den Link haben wir dir geschickt.", 403)
 
 
@@ -361,7 +368,8 @@ def snapshot(db: Session, me: User) -> dict:
     reads = {r.conv_key: r.ts for r in db.scalars(select(Read).where(Read.user_id == me.id))}
     return {
         "rev": _rev, "today": today_iso(), "currentUserId": me.id, "currentUserReal": bool(me.email),
-        "account": {"email": me.email, "fullName": me.full_name, "verified": bool(me.email_verified_at or not me.email),
+        "account": {"email": me.email, "fullName": me.full_name, "verified": bool(me.email_verified_at or not me.email or not verify_required()),
+                    "emailConfirmed": bool(me.email_verified_at),
                     "verifySentAt": me.verify_sent_at, "mailMode": mailer.mode()},
         "users": users,
         "tools": [camel(t, TOOL_F) for t in db.scalars(select(Tool))],
