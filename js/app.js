@@ -191,7 +191,7 @@
       const res = S.search(searchState);
       document.getElementById('radv').textContent = searchState.radius + ' km';
       document.getElementById('count').textContent = plural(res.length, 'Treffer', 'Treffer');
-      document.getElementById('map').innerHTML = searchState.view === 'karte' ? `<div class="map">${mapSVG(res, searchState.radius)}</div>` : '';
+      renderMap(document.getElementById('map'), res, searchState.radius);
       const $r = document.getElementById('results');
       if (!res.length) {
         const canWiden = searchState.radius < 15;
@@ -251,46 +251,144 @@
     update(false);
   }
 
-  // Schematische Karte: eigener Standort in der Mitte, Umkreis als Kreis, ein Pin pro Anbieter*in
-  // an verschobener, ungefährer Lage (keine Adresse ablesbar).
-  function mapSVG(res, radius) {
-    const W = 360, H = 220, cx = W / 2, cy = H / 2;
-    const scale = (H / 2 - 14) / Math.max(radius, 1);
+  // ---------- Stadtplan (K5): Kartenbilder von OpenStreetMap, eigene Pins, ohne fremde Bibliothek ----------
+  // Lage in km relativ zu Stuttgart-Mitte (wie im Server, L1). Andere sieht man nur im 0,5-km-Raster.
+  const GEO = { lat: 48.7784, lon: 9.18 };
+  const KM_LON = 111.32 * Math.cos(GEO.lat * Math.PI / 180), KM_LAT = 110.574;
+  const toLatLon = (x, y) => ({ lat: GEO.lat + y / KM_LAT, lon: GEO.lon + x / KM_LON });
+  const TILE = 256;
+  function worldPx(lat, lon, z) {
+    const s = TILE * 2 ** z, r = lat * Math.PI / 180;
+    return { x: (lon + 180) / 360 * s, y: (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * s };
+  }
+  const mapView = { key: null, z: 13, cx: 0, cy: 0, open: null };
+
+  function renderMap($host, res, radius) {
+    if (searchState.view !== 'karte') { $host.innerHTML = ''; return; }
     const me = S.me();
-    const byOwner = new Map();
-    res.forEach(({ tool: t }) => {
-      if (!byOwner.has(t.ownerId)) byOwner.set(t.ownerId, []);
-      byOwner.get(t.ownerId).push(t);
-    });
-    const placed = [];
-    const pins = [...byOwner.entries()].map(([ownerId, ts]) => {
-      const o = S.user(ownerId);
-      const h = [...ownerId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 997, 7);
-      const jx = ((h % 13) / 13 - 0.5) * 0.8, jy = ((h % 7) / 7 - 0.5) * 0.8;
-      const min = Math.min(...ts.map((t) => t.pricePerDay));
-      const label = ts.length > 1 ? `ab ${euro(min)}` : euro(min);
-      const w = 14 + label.length * 7;
-      const x = Math.max(w / 2 + 2, Math.min(W - w / 2 - 2, cx + (o.x - me.x + jx) * scale));
-      let y = Math.max(14, Math.min(H - 14, cy - (o.y - me.y + jy) * scale));
-      for (let tries = 0; tries < 8 && placed.some((p) => Math.abs(p.x - x) < (p.w + w) / 2 + 2 && Math.abs(p.y - y) < 24); tries++) {
-        y += (tries % 2 ? -1 : 1) * 24 * (tries + 1);
-        y = Math.max(14, Math.min(H - 14, y));
+    const meLL = toLatLon(me.x, me.y);
+    const key = `${me.id}|${me.x}|${me.y}|${radius}`;
+    if (!$host.querySelector('.osm')) {
+      $host.innerHTML = `<div class="map"><div class="osm" tabindex="0" aria-label="Stadtplan mit Werkzeugen im Umkreis von ${radius} km. Ziehen zum Verschieben.">
+        <div class="osm-layer"></div>
+        <div class="osm-ctrl"><button type="button" data-z="1" aria-label="Hineinzoomen">+</button><button type="button" data-z="-1" aria-label="Herauszoomen">−</button><button type="button" data-z="0" aria-label="Zurück zu mir">${icon('locate', 18)}</button></div>
+        <div class="osm-card" hidden></div>
+        <a class="osm-attr" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a>
+      </div><span class="map-note">${icon('pin', 14)} Ungefähre Lage, keine Adressen. Tippe auf einen Preis.</span></div>`;
+      bindMap($host.querySelector('.osm'));
+    }
+    const $osm = $host.querySelector('.osm');
+    if (mapView.key !== key) {
+      const H = $osm.clientHeight || 340, W = $osm.clientWidth || 360;
+      const mpp = (radius * 2000) / (Math.min(W, H) * 0.9);
+      mapView.z = Math.max(10, Math.min(17, Math.round(Math.log2(156543.03 * Math.cos(meLL.lat * Math.PI / 180) / mpp))));
+      const c = worldPx(meLL.lat, meLL.lon, mapView.z);
+      mapView.cx = c.x; mapView.cy = c.y; mapView.key = key; mapView.open = null;
+    }
+    $osm._res = res; $osm._radius = radius;
+    drawMap($osm);
+  }
+
+  function drawMap($osm) {
+    const res = $osm._res || [], radius = $osm._radius || 5, me = S.me(), z = mapView.z;
+    const W = $osm.clientWidth || 360, H = $osm.clientHeight || 340;
+    const left = mapView.cx - W / 2, top = mapView.cy - H / 2;
+    const n = 2 ** z;
+    let tiles = '';
+    for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + H) / TILE); ty++) {
+      if (ty < 0 || ty >= n) continue;
+      for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + W) / TILE); tx++) {
+        const wx = ((tx % n) + n) % n;
+        tiles += `<img class="osm-tile" alt="" draggable="false" loading="lazy" src="https://tile.openstreetmap.org/${z}/${wx}/${ty}.png" style="left:${(tx * TILE - left).toFixed(1)}px;top:${(ty * TILE - top).toFixed(1)}px">`;
       }
-      placed.push({ x, y, w });
-      return `<g transform="translate(${x.toFixed(1)} ${y.toFixed(1)})">
-        <rect x="${-w / 2}" y="-11" width="${w}" height="22" rx="11" fill="#FFC21A" stroke="#1F2326" stroke-width="2"/>
-        <text text-anchor="middle" y="4.5" font-family="Space Grotesk, sans-serif" font-size="12" font-weight="700" fill="#1F2326">${label}</text></g>`;
-    }).join('');
-    return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Karte mit ${res.length} Werkzeugen im Umkreis von ${radius} km">
-      <rect width="${W}" height="${H}" fill="#E4DED0"/>
-      <path d="M-10 160 L120 122 L230 132 L370 66" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round"/>
-      <path d="M95 -10 L112 120 L102 230" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
-      <path d="M262 -10 L245 130 L280 230" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>
-      <path d="M-10 70 C60 48 140 80 210 48 S320 38 370 26" fill="none" stroke="#C9D4D6" stroke-width="10" stroke-linecap="round"/>
-      <circle cx="${cx}" cy="${cy}" r="${(radius * scale).toFixed(1)}" fill="rgba(255,194,26,.12)" stroke="#1F2326" stroke-width="1.5" stroke-dasharray="5 5"/>
-      ${pins}
-      <circle cx="${cx}" cy="${cy}" r="7" fill="#1F2326" stroke="#fff" stroke-width="3"/>
-    </svg><span class="map-note">Ungefähre Lage, keine Adressen</span>`;
+    }
+    const meLL = toLatLon(me.x, me.y), mp = worldPx(meLL.lat, meLL.lon, z);
+    const mx = mp.x - left, my = mp.y - top;
+    const pxPerKm = (TILE * n) / (40075.016686 * Math.cos(meLL.lat * Math.PI / 180));
+    const rPx = radius * pxPerKm;
+    // ein Pin je Anbieter*in, leicht versetzt, damit Nachbarn im selben Raster nicht übereinanderliegen
+    const byOwner = new Map();
+    res.forEach(({ tool: t }) => { if (!byOwner.has(t.ownerId)) byOwner.set(t.ownerId, []); byOwner.get(t.ownerId).push(t); });
+    const pinData = [...byOwner.entries()].map(([ownerId, ts]) => {
+      const o = S.user(ownerId);
+      const h = [...ownerId].reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) % 9973, 7);
+      const ll = toLatLon(o.x + ((h % 17) / 17 - 0.5) * 0.3, o.y + ((h % 11) / 11 - 0.5) * 0.3);
+      const p = worldPx(ll.lat, ll.lon, z);
+      const min = Math.min(...ts.map((t) => t.pricePerDay));
+      const label = ts.length > 1 ? `${ts.length} · ab ${euro(min)}` : euro(min);
+      return { ownerId, ts, label, x: p.x - left, y: p.y - top, w: 26 + label.length * 7.4, ex: ts.every((t) => t.example) };
+    }).sort((a, b) => a.y - b.y);
+    // Beschriftungen entzerren: überlappende Pins nach oben oder unten schieben (Lage ist ohnehin ungefähr)
+    const placed = [];
+    pinData.forEach((d) => {
+      const hits = (y) => placed.some((q) => Math.abs(q.x - d.x) < (q.w + d.w) / 2 + 4 && Math.abs(q.y - y) < 36);
+      let y = d.y;
+      for (let i = 1; i < 12 && hits(y); i++) y = d.y + (i % 2 ? 1 : -1) * 38 * Math.ceil(i / 2);
+      d.y = y; placed.push(d);
+    });
+    const pins = pinData.map((d) => `<button type="button" class="osm-pin${d.ex ? ' ex' : ''}${mapView.open === d.ownerId ? ' on' : ''}" data-owner="${esc(d.ownerId)}" style="left:${d.x.toFixed(1)}px;top:${d.y.toFixed(1)}px" aria-label="${esc(d.ts.map((t) => t.title).join(', '))}, ${d.label}">${d.label}</button>`).join('');
+    $osm.querySelector('.osm-layer').innerHTML = `${tiles}
+      <svg class="osm-ring" width="${W}" height="${H}" aria-hidden="true"><circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${rPx.toFixed(1)}"/></svg>
+      <span class="osm-me" style="left:${mx.toFixed(1)}px;top:${my.toFixed(1)}px" title="Du (ungefähr)"></span>${pins}`;
+    $osm.querySelector('.osm-layer').style.transform = '';
+    $osm.scrollTop = 0; $osm.scrollLeft = 0; // Fokus darf den Ausschnitt nicht verschieben
+    const $card = $osm.querySelector('.osm-card');
+    const ts = mapView.open && byOwner.get(mapView.open);
+    if (ts) {
+      const o = S.user(mapView.open);
+      $card.innerHTML = `<div class="osm-card-head"><div><b>${esc(o.name)}</b><span class="meta">${approxKm(S.toolDistance(ts[0]))} · ${esc(o.district)}</span></div><button type="button" class="icon-btn" data-close aria-label="Schließen">${icon('x', 18)}</button></div>
+        ${ts.map((t) => `<a class="osm-row" href="#tool-${t.id}">${catIcon(t.category, 20)}<span>${esc(t.title)}${t.example ? ' <small>Beispiel</small>' : ''}</span><b>${euro(t.pricePerDay)}</b></a>`).join('')}`;
+      $card.hidden = false;
+    } else { $card.hidden = true; $card.innerHTML = ''; }
+  }
+
+  function bindMap($osm) {
+    let drag = null;
+    $osm.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button, a, .osm-card')) return;
+      drag = { x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+      $osm.setPointerCapture(e.pointerId);
+      $osm.classList.add('dragging');
+    });
+    $osm.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      drag.dx = e.clientX - drag.x; drag.dy = e.clientY - drag.y;
+      $osm.querySelector('.osm-layer').style.transform = `translate(${drag.dx}px, ${drag.dy}px)`;
+    });
+    const end = () => {
+      if (!drag) return;
+      const moved = Math.abs(drag.dx) + Math.abs(drag.dy) > 3;
+      if (moved) { mapView.cx -= drag.dx; mapView.cy -= drag.dy; }
+      drag = null; $osm.classList.remove('dragging');
+      drawMap($osm);
+    };
+    $osm.addEventListener('pointerup', end);
+    $osm.addEventListener('pointercancel', end);
+    const zoomBy = (d) => {
+      const nz = Math.max(10, Math.min(17, mapView.z + d));
+      if (nz === mapView.z) return;
+      const f = 2 ** (nz - mapView.z);
+      mapView.cx *= f; mapView.cy *= f; mapView.z = nz;
+      drawMap($osm);
+    };
+    $osm.addEventListener('wheel', (e) => { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+    $osm.addEventListener('keydown', (e) => {
+      const step = 60, k = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+      if (k) { e.preventDefault(); mapView.cx += k[0]; mapView.cy += k[1]; drawMap($osm); }
+      else if (e.key === '+' || e.key === '=') zoomBy(1);
+      else if (e.key === '-') zoomBy(-1);
+    });
+    $osm.addEventListener('click', (e) => {
+      const zb = e.target.closest('[data-z]');
+      if (zb) {
+        const d = +zb.dataset.z;
+        if (d) zoomBy(d); else { mapView.key = null; renderMap($osm.closest('#map'), $osm._res, $osm._radius); }
+        return;
+      }
+      if (e.target.closest('[data-close]')) { mapView.open = null; drawMap($osm); return; }
+      const pin = e.target.closest('.osm-pin');
+      if (pin) { mapView.open = mapView.open === pin.dataset.owner ? null : pin.dataset.owner; drawMap($osm); }
+    });
   }
 
   // ---------- Inserat (Detail) ----------
@@ -1813,7 +1911,7 @@
       <section><h2>Datenschutz</h2>
         <p>Wir speichern, was du angibst: Name, Vor- und Nachname (nur für den Mietvertrag mit deinem Gegenüber), E-Mail, Stadtteil, Inserate mit Fotos, Buchungen, Nachrichten und Bewertungen. Dein Passwort speichern wir nur verschlüsselt (als Hash). Deine Lage speichern wir nur ungefähr; andere sehen den Stadtteil und eine gerundete Entfernung. Wenn du „Meinen Standort verwenden“ wählst, fragt dein Browser um Erlaubnis; wir speichern daraus nur einen auf etwa 500 m gerundeten Punkt, keine genauen Koordinaten. Ohne Freigabe zählt der Stadtteil, den du gewählt hast.</p>
         <p>Wir zeichnen auf, was in der App passiert (zum Beispiel Suchen, Anfragen, Schutz-Wahl, bestätigte Zahlungen), um im Seminar auszuwerten, ob Toolloop funktioniert. Ausgewertet wird nur in Summen, nicht pro Person. Es gibt keine Werbung und keine Weitergabe an Dritte.</p>
-        <p>Gespeichert wird bei: Render (App, Rechenzentrum Frankfurt am Main), Neon (Datenbank, Rechenzentrum Frankfurt am Main) und Brevo (Versand der E-Mails). Schriften lädt die Seite von Google Fonts.</p>
+        <p>Gespeichert wird bei: Render (App, Rechenzentrum Frankfurt am Main), Neon (Datenbank, Rechenzentrum Frankfurt am Main) und Brevo (Versand der E-Mails). Schriften lädt die Seite von Google Fonts. Die Kartenansicht lädt Kartenbilder von OpenStreetMap (OpenStreetMap Foundation); dabei erfährt deren Server deine IP-Adresse.</p>
         <p>Du kannst jederzeit Auskunft oder die Löschung deines Kontos verlangen: <span class="todo">[Kontakt-E-Mail, vom Team zu ergänzen]</span>. Nach dem Ende der Testphase löschen wir alle Konten.</p>
       </section>
       <section><h2>Impressum</h2>
@@ -1895,6 +1993,12 @@
   }
 
   let lastRoute = null;
+  // Kopfbereich bekommt beim Scrollen einen feinen Schatten (E24)
+  window.addEventListener('scroll', () => {
+    const h = document.querySelector('.feed-head');
+    if (h) h.classList.toggle('scrolled', window.scrollY > 4);
+  }, { passive: true });
+
   window.addEventListener('hashchange', () => {
     render();
     const r = location.hash.replace(/^#/, '').split('-')[0];
