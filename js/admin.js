@@ -63,9 +63,16 @@
           <h2>Schutz-Wunsch</h2><table>${row('Mit Schutz', s.schutz.mit)}${row('Ohne Schutz', s.schutz.ohne)}${row('Angezeigter Preis', euro(s.schutz.angezeigter_preis_eur))}</table>
           <h2>Zahlungen</h2><table>${row('Anzahl', s.zahlungen.anzahl)}${row('Summe', euro(s.zahlungen.summe_eur))}${row('wie vereinbart', s.zahlungen.wie_vereinbart)}</table></section>
         <section class="card"><h2>Suchen ohne Treffer</h2>${s.suchen_ohne_treffer_top.length ? `<table>${s.suchen_ohne_treffer_top.map(([q, n]) => row(q, n)).join('')}</table>` : '<p class="muted">Noch keine.</p>'}
+          <h2>Beispiel-Inserate</h2><p class="muted">${d.examples ? `${d.examples} Beispiel-Inserate sind sichtbar (markiert, nicht mietbar, nicht in den Kennzahlen).` : 'Keine Beispiel-Inserate. Sie füllen die Suche, solange es wenig echte Angebote gibt.'}</p>
+          <p><button class="btn" id="ex">${d.examples ? 'Beispiel-Inserate entfernen' : 'Beispiel-Inserate anlegen'}</button></p>
           <h2>Server</h2><table>${row('Datenbank', d.config.db)}${row('Demo-Login', d.config.demoLogin ? 'an' : 'aus')}${row('Testdaten', d.config.demoData ? 'an' : 'aus')}${row('APP_URL', d.config.appUrl || 'nicht gesetzt')}</table></section>
       </div>`;
     document.getElementById('scope').onchange = (e) => { scope = e.target.value; show(); };
+    document.getElementById('ex').onclick = async () => {
+      const add = !d.examples;
+      if (!confirm(add ? 'Zwölf Beispiel-Inserate in sechs Stadtteilen anlegen?' : 'Alle Beispiel-Inserate und ihre Beispiel-Konten entfernen?')) return;
+      try { await api('examples', { action: add ? 'add' : 'remove' }); show(); } catch (e) { if (e.message !== '403') alert(e.message); }
+    };
     $main.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => setTab(b.dataset.go); });
   }
 

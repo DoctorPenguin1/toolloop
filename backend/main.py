@@ -27,6 +27,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import math
 import os
 import random
 import secrets
@@ -285,7 +286,20 @@ def blocked_days(db: Session, tool: Tool, exclude_booking: Optional[str] = None)
         for i in range(1, buf + 1):
             add(end + timedelta(days=i), "puffer")
             add(start - timedelta(days=i), "puffer")
+    for k in tool.blocked_dates or []:  # vom Vermieter gesperrt (B4)
+        if out.get(k) != "belegt":
+            out[k] = "gesperrt"
     return out
+
+
+def check_bookable(t: Tool):
+    """Gelöscht, Beispiel oder pausiert: keine Anfrage (V6, D6, B4)."""
+    if t.deleted_at:
+        fail("Dieses Inserat gibt es nicht mehr.", 409)
+    if t.example:
+        fail("Das ist ein Beispiel-Inserat des Toolloop-Teams und nicht mietbar.", 409)
+    if t.paused:
+        fail("Das Werkzeug ist gerade nicht verfügbar.", 409)
 
 
 def range_free(blocked: dict, start: str, end: str) -> bool:
@@ -321,11 +335,13 @@ def camel(row, fields):
     return {f[0]: getattr(row, f[1]) for f in fields}
 
 
-USER_F = [("id", "id"), ("name", "name"), ("district", "district"), ("memberSince", "member_since")]
+USER_F = [("id", "id"), ("name", "name"), ("district", "district"), ("memberSince", "member_since"),
+          ("locSource", "loc_source")]
 TOOL_F = [("id", "id"), ("ownerId", "owner_id"), ("title", "title"), ("category", "category"),
           ("condition", "condition"), ("pricePerDay", "price_per_day"), ("description", "description"),
           ("photos", "photos"), ("bufferDays", "buffer_days"), ("createdAt", "created_at"), ("locked", "locked"),
-          ("deposit", "deposit")]
+          ("deposit", "deposit"), ("paused", "paused"), ("blockedDates", "blocked_dates"),
+          ("deletedAt", "deleted_at"), ("example", "example")]
 BOOKING_F = [("id", "id"), ("toolId", "tool_id"), ("renterId", "renter_id"), ("ownerId", "owner_id"),
              ("start", "start"), ("end", "end"), ("days", "days"), ("total", "total"), ("status", "status"),
              ("message", "message"), ("createdAt", "created_at"), ("handover", "handover"),
@@ -707,6 +723,8 @@ def a_send_message(db, me, body):
     require_verified(me)
     if not to or to.id == me.id or t.owner_id not in (me.id, to.id):
         fail("Diese Unterhaltung gibt es nicht.")
+    if t.example:
+        fail("Beispiel-Inserate gehören dem Toolloop-Team. Nachrichten dazu liest niemand.", 409)
     if not 1 <= len(text) <= 1000:
         fail("Nachricht ist leer oder zu lang.")
     db.add(Message(id=new_id("m", body.get("id"), Message, db), tool_id=t.id, from_id=me.id, to_id=to.id,
@@ -780,6 +798,75 @@ def a_set_deposit(db, me, body):
     t.deposit = v
 
 
+def _own_tool(db, me, body) -> Tool:
+    t = _tool(db, body.get("toolId"))
+    if t.owner_id != me.id:
+        fail("Nur die Vermieterin oder der Vermieter kann das ändern.", 403)
+    if t.deleted_at:
+        fail("Dieses Inserat ist gelöscht.", 409)
+    return t
+
+
+def a_set_paused(db, me, body):
+    """Inserat pausieren oder wieder anbieten (B4). Laufende Buchungen bleiben bestehen."""
+    t = _own_tool(db, me, body)
+    t.paused = bool(body.get("paused")) or None
+    log(db, me.id, "tool_paused" if t.paused else "tool_resumed", {"toolId": t.id})
+
+
+def a_set_blocked_dates(db, me, body):
+    """Einzelne Tage sperren, z. B. Urlaub oder eigener Bedarf (B4). Nur heute und später, höchstens 366 Tage."""
+    t = _own_tool(db, me, body)
+    days = body.get("dates")
+    if not isinstance(days, list) or len(days) > 366 or not all(isinstance(d, str) and DATE_RE.match(d) for d in days):
+        fail("Ungültige Tage.")
+    today = today_iso()
+    days = sorted({d for d in days if d >= today})
+    busy = {k for k, v in blocked_days(db, t).items() if v == "belegt"}
+    clash = [d for d in days if d in busy and d not in (t.blocked_dates or [])]
+    if clash:
+        fail(f"Am {fmt(clash[0])} ist das Werkzeug schon vermietet. Bitte sag die Buchung ab, statt den Tag zu sperren.", 409)
+    before = len(t.blocked_dates or [])
+    t.blocked_dates = days or None
+    log(db, me.id, "tool_dates_blocked", {"toolId": t.id, "from": before, "to": len(days)})
+
+
+def a_delete_tool(db, me, body):
+    """Inserat löschen (V6): nur ohne offene Anfrage oder Buchung. Es verschwindet aus der Suche;
+    Buchungen, Verträge und Bewertungen bleiben für beide Seiten erhalten."""
+    t = _own_tool(db, me, body)
+    open_ = db.scalar(select(func.count()).select_from(Booking).where(
+        Booking.tool_id == t.id, Booking.status.in_(["angefragt"] + ACTIVE + list(CASE_STATUS))))
+    if open_:
+        fail("Es gibt noch eine offene Anfrage oder Buchung. Schließ sie erst ab oder pausiere das Inserat.", 409)
+    t.deleted_at = now_iso()
+    t.paused = None
+    db.execute(delete(Favorite).where(Favorite.tool_id == t.id))
+    log(db, me.id, "tool_deleted", {"toolId": t.id, "category": t.category})
+
+
+# Standort (L1): Bezugspunkt Stuttgart-Mitte (Schlossplatz); x/y in km wie bei den Stadtteilen
+REF_LAT, REF_LON = 48.7784, 9.1800
+
+
+def a_set_location(db, me, body):
+    """Ungefährer Standort aus dem Browser. Gespeichert wird nur ein 0,5-km-Raster, keine Koordinaten."""
+    lat, lon = body.get("lat"), body.get("lon")
+    if not all(isinstance(v, (int, float)) for v in (lat, lon)) or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        fail("Ungültiger Standort.")
+    x = (lon - REF_LON) * 111.32 * math.cos(math.radians(REF_LAT))
+    y = (lat - REF_LAT) * 110.574
+    me.x, me.y = round(x * 2) / 2, round(y * 2) / 2
+    me.loc_source = "gps"
+    near = min(seedmod.DISTRICTS, key=lambda d: math.hypot(d[1] - me.x, d[2] - me.y))
+    dist = math.hypot(near[1] - me.x, near[2] - me.y)
+    if dist <= 4:
+        me.district = near[0]
+    far = math.hypot(me.x, me.y) > 30
+    log(db, me.id, "location_set", {"district": me.district, "far": far})
+    return {"district": me.district, "far": far}
+
+
 def open_loss_as_renter(db, user_id: str) -> bool:
     return bool(db.scalar(select(func.count()).select_from(Booking).where(
         Booking.renter_id == user_id, Booking.status == "verlust")))
@@ -793,6 +880,7 @@ def a_request_booking(db, me, body):
         fail("Das eigene Werkzeug kann man nicht mieten.")
     if t.locked:
         fail("Das Werkzeug ist nach einer Schadensmeldung gesperrt.", 409)
+    check_bookable(t)
     if open_loss_as_renter(db, me.id):
         fail("Solange ein Werkzeug bei dir als nicht zurückgegeben gemeldet ist, kannst du nichts Neues anfragen.", 403)
     if not (DATE_RE.match(start) and DATE_RE.match(end)) or end < start:
@@ -1193,7 +1281,9 @@ def a_reset(db, me, body):
 ACTIONS = {
     "toggleFav": a_toggle_fav, "sendMessage": a_send_message, "markRead": a_mark_read, "addTool": a_add_tool,
     "setBuffer": a_set_buffer, "requestBooking": a_request_booking, "setBookingStatus": a_set_booking_status,
-    "documentHandover": a_document_handover, "addReview": a_add_review, "log": a_log, "reset": a_reset,
+    "documentHandover": a_document_handover,
+    "setPaused": a_set_paused, "setBlockedDates": a_set_blocked_dates, "deleteTool": a_delete_tool,
+    "setLocation": a_set_location, "addReview": a_add_review, "log": a_log, "reset": a_reset,
     "reportDamage": a_report_damage, "unlockTool": a_unlock_tool, "extendBooking": a_extend_booking,
     "confirmPayment": a_confirm_payment, "setDeposit": a_set_deposit, "reportLoss": a_report_loss, "deposit": a_deposit,
 }
@@ -1318,6 +1408,7 @@ def admin_overview(scope: str = Query(default="real"), db: Session = Depends(get
             "openCases": sum(1 for b in bookings if open_case(b)),
             "unverified": db.scalar(select(func.count()).select_from(User).where(User.email.is_not(None), User.email_verified_at.is_(None))),
             "mailErrors": db.scalar(select(func.count()).select_from(Mail).where(Mail.status == "fehler")),
+            "examples": db.scalar(select(func.count()).select_from(Tool).where(Tool.example.is_(True))),
             "config": {"demoLogin": DEMO_LOGIN, "demoData": DEMO_DATA, "adminToken": bool(ADMIN_TOKEN),
                        "appUrl": APP_URL or None, "db": "sqlite" if IS_SQLITE else "postgresql"}}
 
@@ -1356,6 +1447,59 @@ def user_where(f: str, loss_ids: set):
         "test": [User.email.is_(None)],
         "alle": [],
     }.get(f, [real])
+
+
+# Beispiel-Inserate (D6, E20): je Stadtteil ein Konto "Beispiel" ohne E-Mail, zwei Inserate.
+# Sichtbar mit Hinweis, nicht mietbar, nicht in den Kennzahlen (Konten ohne E-Mail zählen dort nicht).
+EXAMPLE_PREFIX = "ux"
+EXAMPLE_SET = [  # (Stadtteil-Index, Vorlagen-Index, Preis)
+    (0, 0, 9), (0, 13, 3), (1, 1, 5), (1, 6, 6), (2, 9, 10), (2, 16, 12),
+    (3, 12, 4), (3, 19, 7), (5, 3, 6), (5, 8, 5), (8, 10, 14), (4, 17, 14),
+]
+
+
+@app.post("/api/admin/examples")
+def admin_examples(body: dict = Body(default_factory=dict), db: Session = Depends(get_db), _=Depends(admin_auth)):
+    act = body.get("action")
+    if act == "add":
+        if db.scalar(select(func.count()).select_from(Tool).where(Tool.example.is_(True))):
+            fail("Beispiel-Inserate gibt es schon.", 409)
+        owners = {}
+        for di, ti, price in EXAMPLE_SET:
+            name, x, y = seedmod.DISTRICTS[di]
+            if di not in owners:
+                u = User(id=f"{EXAMPLE_PREFIX}{di:02d}{uuid.uuid4().hex[:6]}", name="Beispiel · Toolloop-Team",
+                         district=name, x=x, y=y, member_since=today_iso())
+                db.add(u)
+                db.flush()  # Konto vor den Inseraten speichern (Fremdschlüssel)
+                owners[di] = u
+            title, ci, _range, desc = seedmod.TEMPLATES[ti]
+            db.add(Tool(id="tx" + uuid.uuid4().hex[:10], owner_id=owners[di].id, title=title,
+                        category=seedmod.CATEGORIES[ci], condition="Sehr gut", price_per_day=price,
+                        description=desc + " (Beispiel-Inserat des Toolloop-Teams, nicht mietbar.)",
+                        photos=[], buffer_days=1, created_at=today_iso(), example=True, deposit=0))
+        log(db, None, "examples_added", {"tools": len(EXAMPLE_SET), "owners": len(owners)})
+    elif act == "remove":
+        tools = db.scalars(select(Tool).where(Tool.example.is_(True))).all()
+        ids = [t.id for t in tools]
+        owner_ids = {t.owner_id for t in tools}
+        if ids:
+            db.execute(delete(Favorite).where(Favorite.tool_id.in_(ids)))
+            db.execute(delete(Message).where(Message.tool_id.in_(ids)))
+            for t in tools:
+                db.delete(t)
+            db.flush()
+            for uid in owner_ids:
+                u = db.get(User, uid)
+                if u and uid.startswith(EXAMPLE_PREFIX) and not u.email and not db.scalar(
+                        select(func.count()).select_from(Tool).where(Tool.owner_id == uid)):
+                    db.delete(u)
+        log(db, None, "examples_removed", {"tools": len(ids)})
+    else:
+        fail("Unbekannte Aktion.")
+    db.commit()
+    bump()
+    return {"examples": db.scalar(select(func.count()).select_from(Tool).where(Tool.example.is_(True)))}
 
 
 @app.get("/api/admin/users")

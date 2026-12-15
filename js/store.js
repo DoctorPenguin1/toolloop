@@ -64,7 +64,7 @@
   function search({ query, category, radius }) {
     const q = (query || '').trim().toLowerCase();
     return db.tools
-      .filter((t) => t.ownerId !== db.currentUserId && !t.locked)
+      .filter((t) => t.ownerId !== db.currentUserId && !t.locked && !t.deletedAt && !t.paused)
       .map((t) => ({ tool: t, dist: toolDistance(t) }))
       .filter((r) => r.dist <= radius)
       .filter((r) => !category || r.tool.category === category)
@@ -109,6 +109,8 @@
           const before = new Date(b.start + 'T00:00'); before.setDate(before.getDate() - i); add(before, 'puffer');
         }
       });
+    // vom Vermieter gesperrte Tage (B4)
+    ((tool(toolId) || {}).blockedDates || []).forEach((k) => { if (map.get(k) !== 'belegt') map.set(k, 'gesperrt'); });
     return map;
   }
 

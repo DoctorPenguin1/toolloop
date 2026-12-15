@@ -63,6 +63,7 @@
     x: '<path d="M6 6l12 12M18 6L6 18"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
     map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+    locate: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
     shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.2-8 9-4.6-.8-8-4.5-8-9V6z"/>',
     cash: '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M7 9v.01M17 15v.01"/>',
   };
@@ -115,6 +116,7 @@
     return `<article class="item">
       <a href="#tool-${t.id}" class="item-link">
         ${photoHTML(t)}
+        ${t.example ? '<span class="item-badge">Beispiel</span>' : t.paused ? '<span class="item-badge muted">Pausiert</span>' : ''}
         <div class="item-price">${euro(t.pricePerDay)}<span> / Tag</span></div>
         <div class="item-title">${esc(t.title)}</div>
         <div class="item-meta">${own ? '' : approxKm(dist == null ? S.toolDistance(t) : dist) + ' · '}${esc(t.condition)}</div>
@@ -230,10 +232,13 @@
       const dlg = document.getElementById('dlg');
       dlg.innerHTML = `<form method="dialog">
         <div class="sheet-head"><h2>Umkreis</h2><button class="icon-btn" value="close" aria-label="Schließen">${icon('x', 20)}</button></div>
-        <p class="hint">Gezählt ab ${esc(S.me().district)}. Angezeigt wird nur die ungefähre Entfernung.</p>
+        <p class="hint">Gezählt ab ${esc(S.me().district)}${S.me().locSource === 'gps' ? ' (dein ungefährer Standort)' : ''}. Angezeigt wird nur die ungefähre Entfernung.</p>
+        ${SRV() ? `<button type="button" class="btn btn-ghost btn-sm" id="locbtn">${icon('locate', 18)}Meinen Standort verwenden</button>` : ''}
         <div class="radius"><input type="range" id="rad" min="1" max="15" step="1" value="${searchState.radius}" aria-label="Umkreis in Kilometern"><output for="rad" id="rado">${searchState.radius} km</output></div>
         <button class="btn btn-primary btn-block" value="ok" id="radok">${plural(S.search(searchState).length, 'Treffer', 'Treffer')} anzeigen</button>
       </form>`;
+      const $loc = document.getElementById('locbtn');
+      if ($loc) $loc.onclick = async () => { dlg.close(); if (await useMyLocation()) screenSearch(); };
       const $rad = document.getElementById('rad');
       $rad.oninput = () => {
         searchState.radius = +$rad.value;
@@ -306,7 +311,7 @@
     const own = t.ownerId === S.me().id;
     const rTool = S.ratingForTool(t.id);
     const rOwner = S.ratingFor(o.id);
-    const more = S.db.tools.filter((x) => x.ownerId === o.id && x.id !== t.id);
+    const more = S.db.tools.filter((x) => x.ownerId === o.id && x.id !== t.id && !x.deletedAt && (own || !x.paused));
     const favs = S.favCount(t.id);
     S.log('tool_viewed', { toolId: t.id });
 
@@ -345,9 +350,18 @@
             : t.deposit ? `${euro(t.deposit)}, bei der Übergabe an ${own ? 'dich' : esc(firstName(o.name))}` : 'keine'}</dd></div>
         </dl>
         ${t.locked ? `<p class="locked-note"><b>Gesperrt nach einer Meldung (Schaden oder Verlust).</b> ${own ? 'Gib es wieder frei, sobald es repariert oder zurück ist.' : 'Gerade nicht mietbar.'}</p>` : ''}
+        ${t.deletedAt ? '<p class="locked-note"><b>Dieses Inserat wurde gelöscht.</b> Buchungen und Bewertungen dazu bleiben erhalten.</p>'
+          : t.example ? '<p class="example-note"><b>Beispiel-Inserat des Toolloop-Teams.</b> So sieht ein Angebot aus. Mieten kannst du es nicht. Stell gern dein eigenes Werkzeug ein.</p>'
+          : t.paused ? `<p class="locked-note"><b>Gerade nicht verfügbar.</b> ${own ? 'Das Inserat ist pausiert und erscheint nicht in der Suche.' : 'Schau später wieder vorbei oder merk es dir.'}</p>` : ''}
+        ${own && !t.deletedAt && SRV() ? `<section class="avail-box"><h2>Verfügbarkeit</h2>
+          <label class="switch-row"><input type="checkbox" id="pause" ${t.paused ? 'checked' : ''}><span>Pausieren<small>Erscheint nicht in der Suche, laufende Buchungen bleiben.</small></span></label>
+          <a class="list-link" href="#sperren-${t.id}">${icon('cal', 20)}<span>Tage sperren</span><span class="meta">${(t.blockedDates || []).filter((d) => d >= iso(new Date())).length || 'keine'}</span>${icon('next', 18)}</a>
+          <button class="btn btn-ghost btn-sm danger" id="del">Inserat löschen</button>
+        </section>` : ''}
         <div class="actionbar">
-          ${own ? (t.locked ? '<button class="btn btn-primary btn-block" id="unlock">Wieder freigeben</button>' : '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>')
-            : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a>${t.locked ? '<button class="btn btn-primary" style="flex:1" disabled>Gesperrt</button>' : `<a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}`}
+          ${t.deletedAt ? '' : own ? (t.locked ? '<button class="btn btn-primary btn-block" id="unlock">Wieder freigeben</button>' : '<a class="btn btn-ghost btn-block" href="#buchungen-vermieten">Anfragen ansehen</a>')
+            : t.example ? '<button class="btn btn-primary btn-block" disabled>Beispiel, nicht mietbar</button>'
+            : `<a class="btn btn-ghost" href="#chat-${t.id}-${o.id}">${icon('chat', 20)}Nachricht</a>${t.locked ? '<button class="btn btn-primary" style="flex:1" disabled>Gesperrt</button>' : t.paused ? '<button class="btn btn-primary" style="flex:1" disabled>Gerade nicht verfügbar</button>' : `<a class="btn btn-primary" style="flex:1" href="#buchen-${t.id}">Mieten anfragen</a>`}`}
         </div>
         <a class="seller" href="#profil-${o.id}">
           <div class="avatar">${initials(o.name)}</div>
@@ -365,6 +379,29 @@
       const v = Math.round(+$tdep.value || 0);
       const err = await S.act('setDeposit', { toolId: t.id, deposit: v });
       toast(err || (v ? `Kaution: ${euro(v)} (gilt für neue Anfragen)` : 'Keine Kaution'));
+    };
+    const $pause = document.getElementById('pause');
+    if ($pause) $pause.onchange = async () => {
+      const err = await S.act('setPaused', { toolId: t.id, paused: $pause.checked });
+      toast(err || ($pause.checked ? 'Pausiert: erscheint nicht mehr in der Suche' : 'Wieder verfügbar'));
+      render();
+    };
+    const $del = document.getElementById('del');
+    if ($del) $del.onclick = () => {
+      const dlg = document.getElementById('dlg');
+      dlg.innerHTML = `<form method="dialog">
+        <div class="sheet-head"><h2>Inserat löschen?</h2><button class="icon-btn" value="close" aria-label="Schließen">${icon('x', 20)}</button></div>
+        <p>„${esc(t.title)}“ verschwindet aus der Suche und aus deinem Profil. Abgeschlossene Buchungen, Verträge und Bewertungen bleiben erhalten. Das lässt sich nicht rückgängig machen.</p>
+        <p class="hint">Nur kurz nicht verfügbar? Dann lieber pausieren.</p>
+        <div class="booking-actions"><button class="btn btn-ghost" value="close">Abbrechen</button><button class="btn btn-primary danger" value="ok" id="delok">Löschen</button></div>
+      </form>`;
+      dlg.showModal();
+      document.getElementById('delok').onclick = async (e) => {
+        e.preventDefault(); dlg.close();
+        const err = await S.act('deleteTool', { toolId: t.id });
+        if (err) { toast(err); render(); return; }
+        toast('Inserat gelöscht'); go('#profil');
+      };
     };
     const $buf = document.getElementById('buf');
     if ($buf) $buf.onchange = () => { S.setBuffer(t.id, +$buf.value); toast('Puffer: ' + bufferText(+$buf.value)); };
@@ -394,11 +431,86 @@
     return `<div class="mini-tool">${photoHTML(t, 'ph-sm')}<div class="mini-body"><b>${esc(t.title)}</b><span class="meta">${extra}</span></div></div>`;
   }
 
+  // ---------- Standort (L1): ungefähr aus dem Browser, gespeichert nur im 0,5-km-Raster ----------
+  function useMyLocation() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) { toast('Dein Browser kann den Standort nicht ermitteln.'); return resolve(false); }
+      toast('Standort wird ermittelt …');
+      navigator.geolocation.getCurrentPosition(async (pos) => {
+        const r3 = (v) => Math.round(v * 1000) / 1000; // ca. 100 m, der Server rundet weiter auf 0,5 km
+        const err = await S.act('setLocation', { lat: r3(pos.coords.latitude), lon: r3(pos.coords.longitude) });
+        if (err) { toast(err); return resolve(false); }
+        const me = S.me();
+        toast(Math.hypot(me.x, me.y) > 30 ? 'Gespeichert. Toolloop startet in Stuttgart, in deiner Nähe gibt es noch wenig.' : `Standort gespeichert: ${me.district} (ungefähr)`);
+        resolve(true);
+      }, (e) => {
+        toast(e.code === 1 ? 'Standort nicht freigegeben. Du kannst weiter deinen Stadtteil nutzen.' : 'Standort ließ sich nicht ermitteln.');
+        resolve(false);
+      }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 600000 });
+    });
+  }
+
+  // ---------- Tage sperren (B4): Vermieter wählt Tage, an denen das Werkzeug nicht verfügbar ist ----------
+  function screenBlockDays(id) {
+    const t = S.tool(id);
+    if (!t || t.ownerId !== S.me().id || t.deletedAt) return go('#tool-' + id);
+    const todayISO = iso(new Date());
+    const now = new Date();
+    let month = new Date(now.getFullYear(), now.getMonth(), 1);
+    const chosen = new Set((t.blockedDates || []).filter((d) => d >= todayISO));
+    const busy = S.blockedDays(t.id);
+    $app.innerHTML = `
+      <div class="screen has-actionbar">
+        <div class="backbar"><a class="icon-btn" href="#tool-${t.id}" aria-label="Zurück">${icon('back')}</a><h1>Tage sperren</h1></div>
+        ${miniTool(t, 'Tippe Tage an, an denen du es nicht verleihen kannst.')}
+        <div class="cal" id="cal"></div>
+        <div class="legend"><span><i class="lg-blocked">12</i> gesperrt</span><span><s>12</s> vermietet</span></div>
+        <p class="hint">Mieter sehen gesperrte Tage als „nicht verfügbar“. Ganz pausieren kannst du das Inserat auf seiner Seite.</p>
+      </div>
+      <div class="actionbar">
+        <div class="sum" id="barsum"></div>
+        <button class="btn btn-primary" id="save">Speichern</button>
+      </div>`;
+    const sum = () => { document.getElementById('barsum').innerHTML = `<b>${chosen.size}</b><small>${chosen.size === 1 ? 'Tag gesperrt' : 'Tage gesperrt'}</small>`; };
+    function renderCal() {
+      const y = month.getFullYear(), m = month.getMonth();
+      const first = (new Date(y, m, 1).getDay() + 6) % 7;
+      const daysIn = new Date(y, m + 1, 0).getDate();
+      const isCurrent = y === now.getFullYear() && m === now.getMonth();
+      let cells = '';
+      for (let i = 0; i < first; i++) cells += '<span></span>';
+      for (let d = 1; d <= daysIn; d++) {
+        const key = iso(new Date(y, m, d));
+        const past = key < todayISO, rented = busy.get(key) === 'belegt', on = chosen.has(key);
+        const cls = ['day', rented && 'booked', on && 'blocked-own'].filter(Boolean).join(' ');
+        const label = new Date(y, m, d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }) + (rented ? ', vermietet' : on ? ', gesperrt' : '');
+        cells += `<button class="${cls}" data-d="${key}" ${past || rented ? 'disabled' : ''} aria-label="${label}" aria-pressed="${on}">${d}</button>`;
+      }
+      document.getElementById('cal').innerHTML = `
+        <div class="cal-head">
+          <button class="icon-btn" id="prev" aria-label="Vorheriger Monat" ${isCurrent ? 'disabled' : ''}>${icon('back', 20)}</button>
+          <h2>${month.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })}</h2>
+          <button class="icon-btn" id="nxt" aria-label="Nächster Monat">${icon('next', 20)}</button>
+        </div>
+        <div class="cal-grid">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((d) => `<span class="cal-dow">${d}</span>`).join('')}${cells}</div>`;
+      document.getElementById('prev').onclick = () => { if (!isCurrent) { month = new Date(y, m - 1, 1); renderCal(); } };
+      document.getElementById('nxt').onclick = () => { month = new Date(y, m + 1, 1); renderCal(); };
+      document.querySelectorAll('.day:not([disabled])').forEach((b) => { b.onclick = () => { const k = b.dataset.d; if (chosen.has(k)) chosen.delete(k); else chosen.add(k); renderCal(); sum(); }; });
+    }
+    renderCal(); sum();
+    document.getElementById('save').onclick = async () => {
+      const err = await S.act('setBlockedDates', { toolId: t.id, dates: [...chosen] });
+      if (err) { toast(err); return; }
+      toast(chosen.size ? `${plural(chosen.size, 'Tag', 'Tage')} gesperrt` : 'Keine Tage gesperrt');
+      go('#tool-' + t.id);
+    };
+  }
+
   // ---------- Buchungsanfrage mit Kalender ----------
   function screenBook(id) {
     const t = S.tool(id);
     if (!t) return notFound();
-    if (t.ownerId === S.me().id || t.locked) return go('#tool-' + id);
+    if (t.ownerId === S.me().id || t.locked || t.paused || t.example || t.deletedAt) return go('#tool-' + id);
     const o = S.user(t.ownerId);
     const blocked = S.blockedDays(t.id);
     const todayISO = iso(new Date());
@@ -412,7 +524,7 @@
         ${verifyBanner()}
         ${miniTool(t, `${esc(o.name)} · ${euro(t.pricePerDay)} / Tag`)}
         <div class="cal" id="cal"></div>
-        <div class="legend"><span><s>12</s> belegt</span><span><i class="lg-buffer">12</i> Puffertag (${bufferText(S.bufferOf(t))})</span><span>Erst Start-, dann Endtag antippen</span></div>
+        <div class="legend"><span><s>12</s> belegt oder nicht verfügbar</span><span><i class="lg-buffer">12</i> Puffertag (${bufferText(S.bufferOf(t))})</span><span>Erst Start-, dann Endtag antippen</span></div>
         <div class="summary" id="sum"></div>
         <fieldset class="field protect"><legend>${icon('shield', 18)} Schutz bei Schäden</legend>
           <div class="seg"><input type="radio" name="prot" id="prot-ohne" value="ohne"><label for="prot-ohne">Ohne Schutz</label>
@@ -446,7 +558,7 @@
         const inRange = start && end && key >= start && key <= end;
         const isEdge = key === start || key === end;
         const cls = ['day', isBlocked && (isBuffer ? 'buffer' : 'booked'), inRange && 'in-range', isEdge && 'edge'].filter(Boolean).join(' ');
-        const label = new Date(y, m, d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }) + (isBlocked ? (isBuffer ? ', Puffertag' : ', belegt') : '');
+        const label = new Date(y, m, d).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' }) + (isBlocked ? (isBuffer ? ', Puffertag' : blocked.get(key) === 'gesperrt' ? ', nicht verfügbar' : ', belegt') : '');
         cells += `<button class="${cls}" data-d="${key}" ${past || isBlocked ? 'disabled' : ''} aria-label="${label}" aria-pressed="${!!inRange || isEdge}">${d}</button>`;
       }
       document.getElementById('cal').innerHTML = `
@@ -1196,7 +1308,7 @@
     if (!u) return notFound();
     const own = u.id === meId;
     const r = S.ratingFor(u.id);
-    const tools = S.db.tools.filter((t) => t.ownerId === u.id);
+    const tools = S.db.tools.filter((t) => t.ownerId === u.id && !t.deletedAt && (own || !t.paused));
     const rentals = S.db.bookings.filter((b) => b.ownerId === u.id && b.status === 'abgeschlossen').length;
     const favs = own ? S.favorites().length : 0;
 
@@ -1225,6 +1337,7 @@
           <dl class="account-box">
             <div><dt>E-Mail</dt><dd>${esc(acct().email || '')} · ${acct().emailConfirmed ? 'bestätigt' : (acct().verified ? 'nicht bestätigt (Testbetrieb ohne Mailversand)' : '<b>noch nicht bestätigt</b>')}</dd></div>
             <div><dt>Name im Mietvertrag</dt><dd>${esc(acct().fullName || '–')}</dd></div>
+            <div><dt>Standort</dt><dd>${esc(u.district)} · ${u.locSource === 'gps' ? 'ungefähr, aus deinem Browser' : 'gewählter Stadtteil'} <button class="link" id="locprof">${u.locSource === 'gps' ? 'aktualisieren' : 'Standort verwenden'}</button></dd></div>
           </dl>
           ${verifyBanner()}
           <a class="list-link" href="#passwort">${icon('key', 20)}<span>Passwort ändern</span>${icon('next', 18)}</a>
@@ -1249,6 +1362,8 @@
     if (b) b.onclick = back('#suche');
     if (!own) return;
     const $out0 = document.getElementById('out');
+    const $lp = document.getElementById('locprof');
+    if ($lp) $lp.onclick = async () => { if (await useMyLocation()) render(); };
     if (S.isReal()) { if ($out0) $out0.onclick = () => { S.logout(); go('#start'); }; return; }
     document.getElementById('who').onchange = (e) => {
       S.setCurrentUser(e.target.value);
@@ -1390,7 +1505,7 @@
     const mine = S.db.bookings.filter((b) => (b.renterId === me.id || b.ownerId === me.id) && ACTIVE.includes(b.status))
       .sort((a, b) => a.start.localeCompare(b.start));
     const everBooked = S.db.bookings.some((b) => b.renterId === me.id || b.ownerId === me.id);
-    const ownTools = S.db.tools.filter((t) => t.ownerId === me.id).length;
+    const ownTools = S.db.tools.filter((t) => t.ownerId === me.id && !t.deletedAt).length;
     const near = S.search({ query: '', category: '', radius: 5 }).filter(({ tool: t }) => t.ownerId !== me.id).slice(0, 8);
     const hour = new Date().getHours();
     const hello = hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Hallo' : 'Guten Abend';
@@ -1696,9 +1811,9 @@
         <li>Die Testphase kann jederzeit enden. Wir sagen vorher Bescheid.</li>
       </ol></section>
       <section><h2>Datenschutz</h2>
-        <p>Wir speichern, was du angibst: Name, Vor- und Nachname (nur für den Mietvertrag mit deinem Gegenüber), E-Mail, Stadtteil, Inserate mit Fotos, Buchungen, Nachrichten und Bewertungen. Dein Passwort speichern wir nur verschlüsselt (als Hash). Deine Lage speichern wir nur ungefähr; andere sehen den Stadtteil und eine gerundete Entfernung.</p>
+        <p>Wir speichern, was du angibst: Name, Vor- und Nachname (nur für den Mietvertrag mit deinem Gegenüber), E-Mail, Stadtteil, Inserate mit Fotos, Buchungen, Nachrichten und Bewertungen. Dein Passwort speichern wir nur verschlüsselt (als Hash). Deine Lage speichern wir nur ungefähr; andere sehen den Stadtteil und eine gerundete Entfernung. Wenn du „Meinen Standort verwenden“ wählst, fragt dein Browser um Erlaubnis; wir speichern daraus nur einen auf etwa 500 m gerundeten Punkt, keine genauen Koordinaten. Ohne Freigabe zählt der Stadtteil, den du gewählt hast.</p>
         <p>Wir zeichnen auf, was in der App passiert (zum Beispiel Suchen, Anfragen, Schutz-Wahl, bestätigte Zahlungen), um im Seminar auszuwerten, ob Toolloop funktioniert. Ausgewertet wird nur in Summen, nicht pro Person. Es gibt keine Werbung und keine Weitergabe an Dritte.</p>
-        <p>Gespeichert wird bei: <span class="todo">[Hosting-Anbieter und Serverstandort, vom Team zu ergänzen]</span>. Schriften lädt die Seite von Google Fonts.</p>
+        <p>Gespeichert wird bei: Render (App, Rechenzentrum Frankfurt am Main), Neon (Datenbank, Rechenzentrum Frankfurt am Main) und Brevo (Versand der E-Mails). Schriften lädt die Seite von Google Fonts.</p>
         <p>Du kannst jederzeit Auskunft oder die Löschung deines Kontos verlangen: <span class="todo">[Kontakt-E-Mail, vom Team zu ergänzen]</span>. Nach dem Ende der Testphase löschen wir alle Konten.</p>
       </section>
       <section><h2>Impressum</h2>
@@ -1752,7 +1867,7 @@
     else if (PUBLIC.includes(route) && !['rechtliches', 'hilfe', 'start', 'bestaetigen', 'passwort'].includes(route)) route = 'start';
     document.body.dataset.auth = S.mode === 'login' ? 'out' : 'in';
     currentRoute = route;
-    const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil', hilfe: 'start', rechtliches: 'profil', vertrag: 'buchungen', passwort: 'profil', bestaetigen: 'start' }[route] || route;
+    const navKey = { tool: 'suche', buchen: 'suche', chat: 'nachrichten', gemerkt: 'profil', hilfe: 'start', rechtliches: 'profil', vertrag: 'buchungen', passwort: 'profil', bestaetigen: 'start', sperren: 'profil' }[route] || route;
     document.body.dataset.route = route;
     renderNav(navKey);
     switch (route) {
@@ -1768,6 +1883,7 @@
       case 'suche': screenSearch(); break;
       case 'tool': screenTool(a); break;
       case 'buchen': screenBook(a); break;
+      case 'sperren': screenBlockDays(a); break;
       case 'einstellen': screenCreate(); break;
       case 'nachrichten': screenMessages(); break;
       case 'chat': screenChat(a, b); break;

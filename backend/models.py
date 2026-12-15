@@ -19,6 +19,7 @@ class User(Base):
     # Wohnlage in km relativ zur Stuttgarter Mitte; wird nach außen nur gerundet herausgegeben
     x: Mapped[float]
     y: Mapped[float]
+    loc_source: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # "gps" = ungefährer Standort aus dem Browser (L1)
     member_since: Mapped[str] = mapped_column(String(10))
     # Echte Konten (MVP): Testpersonen aus dem Generator haben keine E-Mail
     email: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
@@ -50,6 +51,13 @@ class Tool(Base):
     locked: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)  # gesperrt nach Schadensmeldung
     deposit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # Kaution in Euro (S2), geht direkt an den Vermieter
     created_at: Mapped[str] = mapped_column(String(10))
+    # Verfügbarkeit (B4): pausiert und einzelne gesperrte Tage ["2026-12-24", …]
+    paused: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    blocked_dates: Mapped[Optional[list]] = mapped_column(JSON, nullable=True)
+    # Löschen (V6): nur ausgeblendet, damit Buchungen, Verträge und Bewertungen erhalten bleiben
+    deleted_at: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    # Beispiel-Inserat des Teams (D6): sichtbar, aber nicht mietbar
+    example: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
 
 
 class Booking(Base):
